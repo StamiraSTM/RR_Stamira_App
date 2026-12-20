@@ -48,9 +48,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var demoJob: Job? = null
     private var demoScenarioMode: Int = 0
     private var demoTick: Int = 0
-    private var hasLiveFuelPressure: Boolean = false
-    private var lastFuelPidSource: String = "none"
-    private var fuelMissStreak: Int = 0
 
     init {
         alertManager.enabled = _uiState.value.voiceAlertsEnabled
@@ -94,9 +91,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun connectToDevice(address: String, name: String) {
         stopDemoMode()
         pollingJob?.cancel()
-        hasLiveFuelPressure = false
-        lastFuelPidSource = "none"
-        fuelMissStreak = 0
         _uiState.update {
             it.copy(
                 connectionState = ConnectionState.CONNECTING,
@@ -133,8 +127,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun disconnect() {
         stopDemoMode()
         pollingJob?.cancel()
-        hasLiveFuelPressure = false
-        fuelMissStreak = 0
         viewModelScope.launch {
             btClient.disconnect()
             _uiState.update {
@@ -147,107 +139,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun sanitizeFuelBar(value: Double?): Double? {
-        if (value == null || value.isNaN() || value.isInfinite()) return null
-        return if (value in 0.2..18.0) value else null
-    }
-
-    private fun startLivePolling() {
-        pollingJob?.cancel()
-        pollingJob = viewModelScope.launch {
-            var cycle = 0
-            while (isActive && btClient.isConnected) {
-                if (_uiState.value.isReconRunning || _uiState.value.isReadingDtc) {
-                    delay(400)
-                    continue
-                }
-
-                try {
-                    val prev = _uiState.value.snapshot
-                    val ect = ObdProtocol.parseCoolantTemp(btClient.sendCommand("0105", 700)) ?: prev.coolantTempC
-                    val iat = ObdProtocol.parseIntakeAirTemp(btClient.sendCommand("010F", 700)) ?: prev.intakeAirTempC
-                    val rpm = ObdProtocol.parseRpm(btClient.sendCommand("010C", 700)) ?: prev.rpm
-                    val load = ObdProtocol.parseEngineLoad(btClient.sendCommand("0104", 700)) ?: prev.engineLoadPct
-                    val maf = ObdProtocol.parseMaf(btClient.sendCommand("0110", 700)) ?: prev.mafGramsSec
-                    val batV = ObdProtocol.parseVoltageAtRv(btClient.sendCommand("ATRV", 600)) ?: prev.batteryVoltageV
-
-                    var parsedFrp: Double? = sanitizeFuelBar(
-                        ObdProtocol.parseFuelRailBarPid22(btClient.sendCommand("0122", 700))
-                    )
-                    if (parsedFrp != null) {
-                        lastFuelPidSource = "0122"
-                    } else {
-                        parsedFrp = sanitizeFuelBar(
-                            ObdProtocol.parseFuelRailBarPid23(btClient.sendCommand("0123", 700))
-                        )
-                        if (parsedFrp != null) {
-                            lastFuelPidSource = "0123"
-                        } else if (cycle % 4 == 0) {
-                            parsedFrp = sanitizeFuelBar(
-                                ObdProtocol.parseFuelPressureBarPid0A(btClient.sendCommand("010A", 700))
-                            )
-                            if (parsedFrp != null) lastFuelPidSource = "010A"
-                        }
-                    }
-
-                    val finalFrp = if (parsedFrp != null) {
-                        fuelMissStreak = 0
-                        hasLiveFuelPressure = true
-                        parsedFrp
-                    } else {
-                        fuelMissStreak++
-                        if (fuelMissStreak >= 5) {
-                            hasLiveFuelPressure = false
-                            null
-                        } else {
-                            prev.fuelRailPressureBar
-                        }
-                    }
-
-                    var st1 = prev.stftBank1Pct
-                    var lt1 = prev.ltftBank1Pct
-                    var st2 = prev.stftBank2Pct
-                    var lt2 = prev.ltftBank2Pct
-                    var ecuV = prev.ecuVoltageV
-                    var speed = prev.speedKmh
-                    var mapKpa = prev.manifoldPressureKpa
-                    var timing = prev.timingAdvanceDeg
-                    var throttle = prev.throttlePosPct
-
-                    if (cycle % 2 == 0) {
-                        st1 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0106", 700), "06") ?: st1
-                        lt1 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0107", 700), "07") ?: lt1
-                        st2 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0108", 700), "08") ?: st2
-                        lt2 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0109", 700), "09") ?: lt2
-                        ecuV = ObdProtocol.parseControlModuleVoltage(btClient.sendCommand("0142", 700)) ?: ecuV
-                        speed = ObdProtocol.parseSpeed(btClient.sendCommand("010D", 650)) ?: speed
-                        mapKpa = ObdProtocol.parseMapKpa(btClient.sendCommand("010B", 650)) ?: mapKpa
-                        timing = ObdProtocol.parseTimingAdvance(btClient.sendCommand("010E", 650)) ?: timing
-                        throttle = ObdProtocol.parsePercentPid(btClient.sendCommand("0111", 650), "11") ?: throttle
-                    }
-
-                    var o2b1s1 = prev.o2Bank1Sensor1V
-                    var o2b1s2 = prev.o2Bank1Sensor2V
-                    var o2b2s1 = prev.o2Bank2Sensor1V
-                    var o2b2s2 = prev.o2Bank2Sensor2V
-                    var pedD = prev.pedalChannelDPct
-                    var pedE = prev.pedalChannelEPct
-                    var amb = prev.ambientTempC
-                    var oil = prev.oilTempC
-                    var atf = prev.atfTempC
-
-                    if (cycle % 4 == 0) {
-                        o2b1s1 = ObdProtocol.parseWidebandO2Voltage(btClient.sendCommand("0124", 700), "24")
-                            ?: ObdProtocol.parseNarrowO2Voltage(btClient.sendCommand("0114", 700), "14")
-                            ?: o2b1s1
-                        o2b2s1 = ObdProtocol.parseWidebandO2Voltage(btClient.sendCommand("0128", 700), "28")
     private fun startLivePolling() {
         pollingJob?.cancel()
         pollingJob = viewModelScope.launch {
             var cycle = 0
             var rpmMissStreak = 0
 
-            // Гарантируем, что опрос начинается с чистого адреса двигателя/общий OBD
             btClient.sendCommand("ATCAF1", 500)
             btClient.sendCommand("ATSH7DF", 500)
 
@@ -260,9 +157,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 try {
                     val prev = _uiState.value.snapshot
 
-                    // БЫСТРЫЙ ЦИКЛ (каждый проход): только рабочие параметры для мгновенной реакции на газ
-                    val rawRpm = btClient.sendCommand("010C", 400)
-                    val parsedRpm = ObdProtocol.parseRpm(rawRpm)
+                    val parsedRpm = ObdProtocol.parseRpm(btClient.sendCommand("010C", 400))
                     val rpm = if (parsedRpm != null) {
                         rpmMissStreak = 0
                         parsedRpm
@@ -275,7 +170,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val throttle = ObdProtocol.parsePercentPid(btClient.sendCommand("0111", 400), "11") ?: prev.throttlePosPct
                     val load = ObdProtocol.parseEngineLoad(btClient.sendCommand("0104", 400)) ?: prev.engineLoadPct
 
-                    // СРЕДНИЙ ЦИКЛ (раз в 3 прохода): температуры и бортсеть
                     var ect = prev.coolantTempC
                     var iat = prev.intakeAirTempC
                     var batV = prev.batteryVoltageV
@@ -292,7 +186,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         speed = ObdProtocol.parseSpeed(btClient.sendCommand("010D", 450)) ?: speed
                     }
 
-                    // МЕДЛЕННЫЙ ЦИКЛ (раз в 8 проходов): коррекции и напряжение ЭБУ
                     var st1 = prev.stftBank1Pct
                     var lt1 = prev.ltftBank1Pct
                     var st2 = prev.stftBank2Pct
@@ -320,14 +213,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         engineLoadPct = load,
                         mafGramsSec = maf,
                         manifoldPressureKpa = mapKpa,
-                        fuelRailPressureBar = null, // Отключено до нахождения рабочего PID
+                        fuelRailPressureBar = null,
                         stftBank1Pct = st1,
                         ltftBank1Pct = lt1,
                         stftBank2Pct = st2,
                         ltftBank2Pct = lt2,
                         timingAdvanceDeg = timing,
                         throttlePosPct = throttle,
-                        atfTempC = null, // Отключено (ATSH7E1 вешал шину)
+                        atfTempC = null,
                         batteryVoltageV = batV,
                         ecuVoltageV = ecuV,
                         o2Bank1Sensor1V = prev.o2Bank1Sensor1V,
@@ -347,11 +240,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    // --- ДЕМО-РЕЖИМ ---
     fun startDemoMode() {
         pollingJob?.cancel()
-        hasLiveFuelPressure = true
-        lastFuelPidSource = "demo"
-        fuelMissStreak = 0
         viewModelScope.launch { btClient.disconnect() }
         demoJob?.cancel()
         demoScenarioMode = 0
@@ -631,12 +523,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        val trimsLookNormal = (lt1 == null || abs(lt1) < 12.0) && (lt2 == null || abs(lt2) < 12.0)
         s.fuelRailPressureBar?.let { frp ->
-            if (hasLiveFuelPressure && isRunning && frp < 2.4 && !trimsLookNormal) {
+            if (isRunning && frp < 2.6) {
                 pushAlert(
                     "frp_low",
-                    "Низкое давление топлива (${frp.fmt(2)} бар, PID $lastFuelPidSource)",
+                    "Низкое давление топлива (${frp.fmt(2)} бар)",
                     "Проверьте бензонасос и датчик давления в рампе.",
                     "Внимание! Низкое давление топлива в рампе.",
                     AlertSeverity.CRITICAL
@@ -712,14 +603,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!btClient.isConnected) return
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isReconRunning = true, reconProgressText = "Запуск разведки (v3)...", reconReportText = "") }
+            _uiState.update { it.copy(isReconRunning = true, reconProgressText = "Запуск разведки блоков...", reconReportText = "") }
             val report = btClient.runL322Recon { progress ->
                 _uiState.update { it.copy(reconProgressText = progress) }
             }
             _uiState.update {
                 it.copy(
                     isReconRunning = false,
-                    reconProgressText = "Разведка (v3) завершена! Нажмите «Поделиться отчётом».",
+                    reconProgressText = "Разведка завершена! Нажмите «Поделиться отчётом».",
                     reconReportText = report
                 )
             }
