@@ -11,7 +11,6 @@ import com.rrstamira.app.model.AlertEvent
 import com.rrstamira.app.model.AlertSeverity
 import com.rrstamira.app.model.AppUiState
 import com.rrstamira.app.model.ConnectionState
-import com.rrstamira.app.model.DtcItem
 import com.rrstamira.app.model.TelemetrySnapshot
 import com.rrstamira.app.model.fmt
 import com.rrstamira.app.obd.BluetoothObdClient
@@ -47,8 +46,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var pollingJob: Job? = null
     private var demoJob: Job? = null
-    private var demoScenarioMode: Int = 0 // 0=normal, 1=overheat, 2=voltage_drop, 3=vacuum_leak
+    private var demoScenarioMode: Int = 0
     private var demoTick: Int = 0
+    private var hasLiveFuelPressure: Boolean = false
+    private var lastFuelPidSource: String = "none"
 
     init {
         alertManager.enabled = _uiState.value.voiceAlertsEnabled
@@ -92,6 +93,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun connectToDevice(address: String, name: String) {
         stopDemoMode()
         pollingJob?.cancel()
+        hasLiveFuelPressure = false
+        lastFuelPidSource = "none"
         _uiState.update {
             it.copy(
                 connectionState = ConnectionState.CONNECTING,
@@ -128,6 +131,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun disconnect() {
         stopDemoMode()
         pollingJob?.cancel()
+        hasLiveFuelPressure = false
         viewModelScope.launch {
             btClient.disconnect()
             _uiState.update {
@@ -138,6 +142,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+    }
+
+    private fun sanitizeFuelBar(value: Double?): Double? {
+        if (value == null || value.isNaN() || value.isInfinite()) return null
+        return if (value in 0.2..18.0) value else null
     }
 
     private fun startLivePolling() {
@@ -152,7 +161,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 try {
                     val prev = _uiState.value.snapshot
-                    // Быстрый цикл: критически важные параметры каждый проход
                     val ect = ObdProtocol.parseCoolantTemp(btClient.sendCommand("0105", 700)) ?: prev.coolantTempC
                     val iat = ObdProtocol.parseIntakeAirTemp(btClient.sendCommand("010F", 700)) ?: prev.intakeAirTempC
                     val rpm = ObdProtocol.parseRpm(btClient.sendCommand("010C", 700)) ?: prev.rpm
@@ -160,17 +168,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val maf = ObdProtocol.parseMaf(btClient.sendCommand("0110", 700)) ?: prev.mafGramsSec
                     val batV = ObdProtocol.parseVoltageAtRv(btClient.sendCommand("ATRV", 600)) ?: prev.batteryVoltageV
 
-                    // Топливное давление: пробуем PID 22 (стандарт Jaguar/Land Rover 4.2 SC), затем 23 и 0A
-                    var frp = ObdProtocol.parseFuelRailBarPid22(btClient.sendCommand("0122", 700))
-                    if (frp == null) {
-                        frp = ObdProtocol.parseFuelRailBarPid23(btClient.sendCommand("0123", 700))
+                    var parsedFrp: Double? = null
+                    val raw22 = btClient.sendCommand("0122", 700)
+                    parsedFrp = sanitizeFuelBar(ObdProtocol.parseFuelRailBarPid22(raw22))
+                    if (parsedFrp != null) {
+                        lastFuelPidSource = "0122"
+                    } else {
+                        val raw23 = btClient.sendCommand("0123", 700)
+                        parsedFrp = sanitizeFuelBar(ObdProtocol.parseFuelRailBarPid23(raw23))
+                        if (parsedFrp != null) {
+                            lastFuelPidSource = "0123"
+                        } else if (cycle % 4 == 0) {
+                            val raw0A = btClient.sendCommand("010A", 700)
+                            parsedFrp = sanitizeFuelBar(ObdProtocol.parseFuelPressureBarPid0A(raw0A))
+                            if (parsedFrp != null) lastFuelPidSource = "010A"
+                        }
                     }
-                    if (frp == null && cycle % 4 == 0) {
-                        frp = ObdProtocol.parseFuelPressureBarPid0A(btClient.sendCommand("010A", 700))
+                    if (parsedFrp != null) {
+                        hasLiveFuelPressure = true
                     }
-                    val finalFrp = frp ?: prev.fuelRailPressureBar
+                    val finalFrp = parsedFrp ?: prev.fuelRailPressureBar
 
-                    // Средний цикл (раз в 2 прохода): коррекции, напряжение ЭБУ, скорость, наддув, дроссель
                     var st1 = prev.stftBank1Pct
                     var lt1 = prev.ltftBank1Pct
                     var st2 = prev.stftBank2Pct
@@ -193,7 +211,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         throttle = ObdProtocol.parsePercentPid(btClient.sendCommand("0111", 650), "11") ?: throttle
                     }
 
-                    // Медленный цикл (раз в 4 прохода): вольтаж лямбд, дорожки педали, наружный воздух, масло, АКПП ZF 6HP26
                     var o2b1s1 = prev.o2Bank1Sensor1V
                     var o2b1s2 = prev.o2Bank1Sensor2V
                     var o2b2s1 = prev.o2Bank2Sensor1V
@@ -205,7 +222,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     var atf = prev.atfTempC
 
                     if (cycle % 4 == 0) {
-                        // Передние лямбды (пробуем широкополосные 24/28, затем узкополосные 14/18)
                         o2b1s1 = ObdProtocol.parseWidebandO2Voltage(btClient.sendCommand("0124", 700), "24")
                             ?: ObdProtocol.parseNarrowO2Voltage(btClient.sendCommand("0114", 700), "14")
                             ?: o2b1s1
@@ -219,7 +235,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         amb = ObdProtocol.parseAmbientTemp(btClient.sendCommand("0146", 650)) ?: amb
                         oil = ObdProtocol.parseOilTemp(btClient.sendCommand("015C", 650)) ?: oil
 
-                        // Запрос температуры масла АКПП ZF 6HP26 (адрес TCM 7E1 -> возврат в 7DF)
                         btClient.sendCommand("ATSH7E1", 500)
                         val atfProbe = ObdProtocol.parseAtfTempDid(btClient.sendCommand("221E1C", 800), "1E1C")
                             ?: ObdProtocol.parseAtfTempDid(btClient.sendCommand("221940", 800), "1940")
@@ -266,9 +281,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- ДЕМО-РЕЖИМ (можно тестировать интерфейс и голосовые тревоги до получения адаптера) ---
     fun startDemoMode() {
         pollingJob?.cancel()
+        hasLiveFuelPressure = true
+        lastFuelPidSource = "demo"
         viewModelScope.launch { btClient.disconnect() }
         demoJob?.cancel()
         demoScenarioMode = 0
@@ -298,7 +314,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val baseFrp = (3.85 + wave * 0.08)
 
                 val snap = when (demoScenarioMode) {
-                    1 -> TelemetrySnapshot( // Перегрев ОЖ + отказ помпы интеркулера
+                    1 -> TelemetrySnapshot(
                         coolantTempC = 107.0 + wave * 1.2,
                         intakeAirTempC = 76.0 + wave * 2.0,
                         oilTempC = 112.0,
@@ -326,7 +342,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         pedalChannelDPct = 20.0,
                         pedalChannelEPct = 10.0
                     )
-                    2 -> TelemetrySnapshot( // Просадка генератора и залипание датчика кислорода
+                    2 -> TelemetrySnapshot(
                         coolantTempC = baseEct,
                         intakeAirTempC = baseIat,
                         oilTempC = 94.0,
@@ -354,7 +370,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         pedalChannelDPct = 16.0,
                         pedalChannelEPct = 15.8
                     )
-                    3 -> TelemetrySnapshot( // Подсос воздуха + рассогласование педали
+                    3 -> TelemetrySnapshot(
                         coolantTempC = baseEct,
                         intakeAirTempC = baseIat,
                         oilTempC = 93.0,
@@ -382,7 +398,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         pedalChannelDPct = 34.0,
                         pedalChannelEPct = 24.0
                     )
-                    else -> TelemetrySnapshot( // Штатная работа 4.2 SC
+                    else -> TelemetrySnapshot(
                         coolantTempC = baseEct,
                         intakeAirTempC = baseIat,
                         oilTempC = 94.0 + wave,
@@ -469,7 +485,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun checkAlerts(s: TelemetrySnapshot) {
-        val isRunning = (s.rpm ?: 0.0) > 350.0
+        val isRunning = (s.rpm ?: 0.0) > 450.0
 
         s.coolantTempC?.let { ect ->
             if (ect >= 105.0) {
@@ -548,11 +564,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
+        val trimsLookNormal = (lt1 == null || abs(lt1) < 12.0) && (lt2 == null || abs(lt2) < 12.0)
         s.fuelRailPressureBar?.let { frp ->
-            if (isRunning && frp < 2.6) {
+            if (hasLiveFuelPressure && isRunning && frp < 2.4 && !trimsLookNormal) {
                 pushAlert(
                     "frp_low",
-                    "Низкое давление топлива (${frp.fmt(2)} бар)",
+                    "Низкое давление топлива (${frp.fmt(2)} бар, PID $lastFuelPidSource)",
                     "Проверьте бензонасос и датчик давления в рампе.",
                     "Внимание! Низкое давление топлива в рампе.",
                     AlertSeverity.CRITICAL
@@ -628,15 +645,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!btClient.isConnected) return
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isReconRunning = true, reconProgressText = "Запуск разведки блоков...", reconReportText = "") }
-            val report = btClient.runL322Recon { progress ->
+            _uiState.update { it.copy(isReconRunning = true, reconProgressText = "Запуск разведки (v3)...", reconReportText = "") }
+            val baseReport = btClient.runL322Recon { progress ->
                 _uiState.update { it.copy(reconProgressText = progress) }
+            }
+            val raw0122 = btClient.sendCommand("0122", 800).replace("\r", " ").replace("\n", " | ").trim()
+            val raw0123 = btClient.sendCommand("0123", 800).replace("\r", " ").replace("\n", " | ").trim()
+            val raw010A = btClient.sendCommand("010A", 800).replace("\r", " ").replace("\n", " | ").trim()
+            val diagFooter = buildString {
+                appendLine()
+                appendLine("--- Диагностика топлива (v3) ---")
+                appendLine("[0122] -> $raw0122")
+                appendLine("[0123] -> $raw0123")
+                appendLine("[010A] -> $raw010A")
+                appendLine("[lastFuelPidSource] -> $lastFuelPidSource")
             }
             _uiState.update {
                 it.copy(
                     isReconRunning = false,
-                    reconProgressText = "Разведка завершена! Нажмите «Поделиться отчётом».",
-                    reconReportText = report
+                    reconProgressText = "Разведка (v3) завершена! Нажмите «Поделиться отчётом».",
+                    reconReportText = baseReport + diagFooter
                 )
             }
         }
