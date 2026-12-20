@@ -50,6 +50,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var demoTick: Int = 0
     private var hasLiveFuelPressure: Boolean = false
     private var lastFuelPidSource: String = "none"
+    private var fuelMissStreak: Int = 0
 
     init {
         alertManager.enabled = _uiState.value.voiceAlertsEnabled
@@ -95,6 +96,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pollingJob?.cancel()
         hasLiveFuelPressure = false
         lastFuelPidSource = "none"
+        fuelMissStreak = 0
         _uiState.update {
             it.copy(
                 connectionState = ConnectionState.CONNECTING,
@@ -132,6 +134,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         stopDemoMode()
         pollingJob?.cancel()
         hasLiveFuelPressure = false
+        fuelMissStreak = 0
         viewModelScope.launch {
             btClient.disconnect()
             _uiState.update {
@@ -168,26 +171,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val maf = ObdProtocol.parseMaf(btClient.sendCommand("0110", 700)) ?: prev.mafGramsSec
                     val batV = ObdProtocol.parseVoltageAtRv(btClient.sendCommand("ATRV", 600)) ?: prev.batteryVoltageV
 
-                    var parsedFrp: Double? = null
-                    val raw22 = btClient.sendCommand("0122", 700)
-                    parsedFrp = sanitizeFuelBar(ObdProtocol.parseFuelRailBarPid22(raw22))
+                    var parsedFrp: Double? = sanitizeFuelBar(
+                        ObdProtocol.parseFuelRailBarPid22(btClient.sendCommand("0122", 700))
+                    )
                     if (parsedFrp != null) {
                         lastFuelPidSource = "0122"
                     } else {
-                        val raw23 = btClient.sendCommand("0123", 700)
-                        parsedFrp = sanitizeFuelBar(ObdProtocol.parseFuelRailBarPid23(raw23))
+                        parsedFrp = sanitizeFuelBar(
+                            ObdProtocol.parseFuelRailBarPid23(btClient.sendCommand("0123", 700))
+                        )
                         if (parsedFrp != null) {
                             lastFuelPidSource = "0123"
                         } else if (cycle % 4 == 0) {
-                            val raw0A = btClient.sendCommand("010A", 700)
-                            parsedFrp = sanitizeFuelBar(ObdProtocol.parseFuelPressureBarPid0A(raw0A))
+                            parsedFrp = sanitizeFuelBar(
+                                ObdProtocol.parseFuelPressureBarPid0A(btClient.sendCommand("010A", 700))
+                            )
                             if (parsedFrp != null) lastFuelPidSource = "010A"
                         }
                     }
-                    if (parsedFrp != null) {
+
+                    val finalFrp = if (parsedFrp != null) {
+                        fuelMissStreak = 0
                         hasLiveFuelPressure = true
+                        parsedFrp
+                    } else {
+                        fuelMissStreak++
+                        if (fuelMissStreak >= 5) {
+                            hasLiveFuelPressure = false
+                            null
+                        } else {
+                            prev.fuelRailPressureBar
+                        }
                     }
-                    val finalFrp = parsedFrp ?: prev.fuelRailPressureBar
 
                     var st1 = prev.stftBank1Pct
                     var lt1 = prev.ltftBank1Pct
@@ -285,6 +300,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pollingJob?.cancel()
         hasLiveFuelPressure = true
         lastFuelPidSource = "demo"
+        fuelMissStreak = 0
         viewModelScope.launch { btClient.disconnect() }
         demoJob?.cancel()
         demoScenarioMode = 0
@@ -646,25 +662,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             _uiState.update { it.copy(isReconRunning = true, reconProgressText = "Запуск разведки (v3)...", reconReportText = "") }
-            val baseReport = btClient.runL322Recon { progress ->
+            val report = btClient.runL322Recon { progress ->
                 _uiState.update { it.copy(reconProgressText = progress) }
-            }
-            val raw0122 = btClient.sendCommand("0122", 800).replace("\r", " ").replace("\n", " | ").trim()
-            val raw0123 = btClient.sendCommand("0123", 800).replace("\r", " ").replace("\n", " | ").trim()
-            val raw010A = btClient.sendCommand("010A", 800).replace("\r", " ").replace("\n", " | ").trim()
-            val diagFooter = buildString {
-                appendLine()
-                appendLine("--- Диагностика топлива (v3) ---")
-                appendLine("[0122] -> $raw0122")
-                appendLine("[0123] -> $raw0123")
-                appendLine("[010A] -> $raw010A")
-                appendLine("[lastFuelPidSource] -> $lastFuelPidSource")
             }
             _uiState.update {
                 it.copy(
                     isReconRunning = false,
                     reconProgressText = "Разведка (v3) завершена! Нажмите «Поделиться отчётом».",
-                    reconReportText = baseReport + diagFooter
+                    reconReportText = report
                 )
             }
         }
