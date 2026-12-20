@@ -241,57 +241,109 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             ?: ObdProtocol.parseNarrowO2Voltage(btClient.sendCommand("0114", 700), "14")
                             ?: o2b1s1
                         o2b2s1 = ObdProtocol.parseWidebandO2Voltage(btClient.sendCommand("0128", 700), "28")
-                            ?: ObdProtocol.parseNarrowO2Voltage(btClient.sendCommand("0118", 700), "18")
-                            ?: o2b2s1
-                        o2b1s2 = ObdProtocol.parseNarrowO2Voltage(btClient.sendCommand("0115", 700), "15") ?: o2b1s2
-                        o2b2s2 = ObdProtocol.parseNarrowO2Voltage(btClient.sendCommand("0119", 700), "19") ?: o2b2s2
-                        pedD = ObdProtocol.parsePercentPid(btClient.sendCommand("0149", 650), "49") ?: pedD
-                        pedE = ObdProtocol.parsePercentPid(btClient.sendCommand("014A", 650), "4A") ?: pedE
-                        amb = ObdProtocol.parseAmbientTemp(btClient.sendCommand("0146", 650)) ?: amb
-                        oil = ObdProtocol.parseOilTemp(btClient.sendCommand("015C", 650)) ?: oil
+    private fun startLivePolling() {
+        pollingJob?.cancel()
+        pollingJob = viewModelScope.launch {
+            var cycle = 0
+            var rpmMissStreak = 0
 
-                        btClient.sendCommand("ATSH7E1", 500)
-                        val atfProbe = ObdProtocol.parseAtfTempDid(btClient.sendCommand("221E1C", 800), "1E1C")
-                            ?: ObdProtocol.parseAtfTempDid(btClient.sendCommand("221940", 800), "1940")
-                        btClient.sendCommand("ATSH7DF", 500)
-                        if (atfProbe != null) atf = atfProbe
+            // Гарантируем, что опрос начинается с чистого адреса двигателя/общий OBD
+            btClient.sendCommand("ATCAF1", 500)
+            btClient.sendCommand("ATSH7DF", 500)
+
+            while (isActive && btClient.isConnected) {
+                if (_uiState.value.isReconRunning || _uiState.value.isReadingDtc) {
+                    delay(300)
+                    continue
+                }
+
+                try {
+                    val prev = _uiState.value.snapshot
+
+                    // БЫСТРЫЙ ЦИКЛ (каждый проход): только рабочие параметры для мгновенной реакции на газ
+                    val rawRpm = btClient.sendCommand("010C", 400)
+                    val parsedRpm = ObdProtocol.parseRpm(rawRpm)
+                    val rpm = if (parsedRpm != null) {
+                        rpmMissStreak = 0
+                        parsedRpm
+                    } else {
+                        rpmMissStreak++
+                        if (rpmMissStreak >= 4) null else prev.rpm
+                    }
+
+                    val maf = ObdProtocol.parseMaf(btClient.sendCommand("0110", 400)) ?: prev.mafGramsSec
+                    val throttle = ObdProtocol.parsePercentPid(btClient.sendCommand("0111", 400), "11") ?: prev.throttlePosPct
+                    val load = ObdProtocol.parseEngineLoad(btClient.sendCommand("0104", 400)) ?: prev.engineLoadPct
+
+                    // СРЕДНИЙ ЦИКЛ (раз в 3 прохода): температуры и бортсеть
+                    var ect = prev.coolantTempC
+                    var iat = prev.intakeAirTempC
+                    var batV = prev.batteryVoltageV
+                    var mapKpa = prev.manifoldPressureKpa
+                    var timing = prev.timingAdvanceDeg
+                    var speed = prev.speedKmh
+
+                    if (cycle % 3 == 0) {
+                        ect = ObdProtocol.parseCoolantTemp(btClient.sendCommand("0105", 450)) ?: ect
+                        iat = ObdProtocol.parseIntakeAirTemp(btClient.sendCommand("010F", 450)) ?: iat
+                        batV = ObdProtocol.parseVoltageAtRv(btClient.sendCommand("ATRV", 400)) ?: batV
+                        mapKpa = ObdProtocol.parseMapKpa(btClient.sendCommand("010B", 450)) ?: mapKpa
+                        timing = ObdProtocol.parseTimingAdvance(btClient.sendCommand("010E", 450)) ?: timing
+                        speed = ObdProtocol.parseSpeed(btClient.sendCommand("010D", 450)) ?: speed
+                    }
+
+                    // МЕДЛЕННЫЙ ЦИКЛ (раз в 8 проходов): коррекции и напряжение ЭБУ
+                    var st1 = prev.stftBank1Pct
+                    var lt1 = prev.ltftBank1Pct
+                    var st2 = prev.stftBank2Pct
+                    var lt2 = prev.ltftBank2Pct
+                    var ecuV = prev.ecuVoltageV
+                    var amb = prev.ambientTempC
+
+                    if (cycle % 8 == 0) {
+                        st1 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0106", 500), "06") ?: st1
+                        lt1 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0107", 500), "07") ?: lt1
+                        st2 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0108", 500), "08") ?: st2
+                        lt2 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0109", 500), "09") ?: lt2
+                        ecuV = ObdProtocol.parseControlModuleVoltage(btClient.sendCommand("0142", 500)) ?: ecuV
+                        amb = ObdProtocol.parseAmbientTemp(btClient.sendCommand("0146", 500)) ?: amb
                     }
 
                     val snap = TelemetrySnapshot(
                         timestampMs = System.currentTimeMillis(),
                         coolantTempC = ect,
                         intakeAirTempC = iat,
-                        oilTempC = oil,
+                        oilTempC = prev.oilTempC,
                         ambientTempC = amb,
                         rpm = rpm,
                         speedKmh = speed,
                         engineLoadPct = load,
                         mafGramsSec = maf,
                         manifoldPressureKpa = mapKpa,
-                        fuelRailPressureBar = finalFrp,
+                        fuelRailPressureBar = null, // Отключено до нахождения рабочего PID
                         stftBank1Pct = st1,
                         ltftBank1Pct = lt1,
                         stftBank2Pct = st2,
                         ltftBank2Pct = lt2,
                         timingAdvanceDeg = timing,
                         throttlePosPct = throttle,
-                        atfTempC = atf,
+                        atfTempC = null, // Отключено (ATSH7E1 вешал шину)
                         batteryVoltageV = batV,
                         ecuVoltageV = ecuV,
-                        o2Bank1Sensor1V = o2b1s1,
-                        o2Bank1Sensor2V = o2b1s2,
-                        o2Bank2Sensor1V = o2b2s1,
-                        o2Bank2Sensor2V = o2b2s2,
-                        pedalChannelDPct = pedD,
-                        pedalChannelEPct = pedE
+                        o2Bank1Sensor1V = prev.o2Bank1Sensor1V,
+                        o2Bank1Sensor2V = prev.o2Bank1Sensor2V,
+                        o2Bank2Sensor1V = prev.o2Bank2Sensor1V,
+                        o2Bank2Sensor2V = prev.o2Bank2Sensor2V,
+                        pedalChannelDPct = prev.pedalChannelDPct,
+                        pedalChannelEPct = prev.pedalChannelEPct
                     )
 
                     applySnapshot(snap)
                     cycle++
                 } catch (_: Exception) {
-                    delay(800)
+                    delay(500)
                 }
-                delay(350)
+                delay(150)
             }
         }
     }
