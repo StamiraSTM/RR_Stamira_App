@@ -176,97 +176,118 @@ class BluetoothObdClient(private val context: Context) {
     suspend fun runL322Recon(onProgress: (String) -> Unit): String = withContext(Dispatchers.IO) {
         ioMutex.withLock {
             val sb = StringBuilder()
-            val dateStr = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.getDefault()).format(Date())
-            sb.appendLine("=== RR_Stamira: ОТЧЁТ РАЗВЕДКИ БЛОКОВ ===")
-            sb.appendLine("Дата: $dateStr")
-            sb.appendLine("Авто: ${VehicleProfile.MODEL_NAME} ${VehicleProfile.YEAR_LABEL} (${VehicleProfile.ENGINE_NAME})")
-            sb.appendLine("VIN: ${VehicleProfile.VIN}")
-            sb.appendLine("-----------------------------------------")
+    val now = java.text.SimpleDateFormat("dd.MM.yyyy HH:mm:ss", java.util.Locale.getDefault())
+        .format(java.util.Date())
 
-            if (!isConnected) {
-                sb.appendLine("ОШИБКА: Адаптер vLinker MC не подключён.")
-                return@withContext sb.toString()
-            }
+    sb.appendLine("=== RR_Stamira: ОТЧЁТ РАЗВЕДКИ БЛОКОВ (v2) ===")
+    sb.appendLine("Дата: $now")
+    sb.appendLine("Авто: Range Rover III (L322) 2006 MY (4.2 V8 Supercharged (AJ33S))")
+    sb.appendLine("VIN: SALLMAM346A238102")
+    sb.appendLine("-----------------------------------------")
 
-            fun probe(label: String, cmd: String, timeout: Long = 1400) {
-                onProgress(label)
-                val resp = sendCommandInternal(cmd, timeout).replace("\r", " ").replace("\n", " | ").trim()
-                sb.appendLine("[$cmd] ($label) -> $resp")
-            }
+    suspend fun logCmd(cmd: String, timeout: Int = 800, label: String = cmd): String {
+        val raw = sendCommandInternal(cmd, timeout)
+        val clean = raw.replace("\r", " ").replace("\n", " | ").trim()
+        sb.appendLine("[$label] -> $clean")
+        return clean
+    }
 
-            // 1. Информация об адаптере
-            probe("Идентификация адаптера", "ATI")
-            probe("Чип STN", "STDI")
-            probe("Напряжение на разъёме", "ATRV")
-            probe("Текущий протокол", "ATDP")
-            probe("Номер протокола", "ATDPN")
+    onProgress("Инициализация адаптера...")
+    logCmd("ATZ", 1200, "ATZ")
+    kotlinx.coroutines.delay(400)
+    logCmd("ATE0", 600, "ATE0")
+    logCmd("ATL0", 600, "ATL0")
+    logCmd("ATS1", 600, "ATS1")
+    logCmd("ATH1", 600, "ATH1")
+    logCmd("ATI", 600, "ATI")
+    logCmd("STDI", 600, "STDI")
+    logCmd("ATRV", 600, "ATRV")
 
-            // 2. Карта поддерживаемых OBD-II PID
-            sb.appendLine()
-            sb.appendLine("--- Стандартные PID (Mode 01) ---")
-            sendCommandInternal("ATSH7DF", 600)
-            sendCommandInternal("ATCRA", 600)
-            probe("Поддержка PID 01-20", "0100", 2000)
-            probe("Поддержка PID 21-40", "0120", 1500)
-            probe("Поддержка PID 41-60", "0140", 1500)
-            probe("Поддержка PID 61-80", "0160", 1500)
-            probe("VIN из ЭБУ (0902)", "0902", 2000)
+    val protocols = listOf(
+        "3" to "ISO 9141-2 (5 baud)",
+        "4" to "ISO 14230-4 KWP (5 baud)",
+        "5" to "ISO 14230-4 KWP (fast)",
+        "6" to "CAN 11-bit 500k",
+        "7" to "CAN 29-bit 500k",
+        "8" to "CAN 11-bit 250k",
+        "9" to "CAN 29-bit 250k"
+    )
 
-            // 3. Проверка адресов блоков на HS-CAN (500 kbps)
-            sb.appendLine()
-            sb.appendLine("--- Разведка узлов HS-CAN (Двигатель, ZF 6HP26, ABS, Пневма EAS) ---")
-            sendCommandInternal("ATH1", 600)
+    sb.appendLine()
+    sb.appendLine("--- Перебор протоколов ATSP 3..9 ---")
+    for ((code, name) in protocols) {
+        onProgress("Протокол ATSP $code ($name)...")
+        sb.appendLine()
+        sb.appendLine(">> ATSP $code ($name)")
+        logCmd("ATSP $code", 800, "ATSP $code")
+        logCmd("ATDP", 600, "ATDP")
+        logCmd("ATDPN", 600, "ATDPN")
 
-            val hsNodes = listOf(
-                Triple("ECM (Двигатель 4.2 SC)", "7E0", listOf("22F190", "22F187", "220300", "22093A", "221621", "2211BD")),
-                Triple("TCM (АКПП ZF 6HP26)", "7E1", listOf("22F190", "221E1C", "221940", "2211BD", "221E1F", "2101")),
-                Triple("ABS / DSC", "760", listOf("22F190", "22F187")),
-                Triple("RLM / EAS (Пневмоподвеска)", "764", listOf("22F190", "223B01", "223B02", "221E20")),
-                Triple("RLM Alt / ATCM", "726", listOf("22F190", "22F187")),
-                Triple("Приборная панель (IPC)", "720", listOf("22F190", "22F187"))
-            )
+        if (code in listOf("6", "7", "8", "9")) {
+            logCmd("ATCAF1", 600, "ATCAF1")
+            logCmd("ATCRA", 600, "ATCRA")
+            logCmd("ATSH 7E0", 600, "ATSH 7E0")
+        }
 
-            for ((title, header, cmds) in hsNodes) {
-                onProgress("HS-CAN: $title ($header)")
-                sendCommandInternal("ATSH$header", 600)
-                sb.appendLine(">> Узел $title (Header $header):")
-                for (c in cmds) {
-                    val r = sendCommandInternal(c, 1200).replace("\r", " ").replace("\n", " | ").trim()
-                    sb.appendLine("   $c -> $r")
-                }
-            }
+        val r0100 = logCmd("0100", 1400, "0100 @ 7E0")
+        if (r0100.contains("41 00")  r0100.contains("4100")  r0100.contains("7E8") || r0100.contains("7F")) {
+            sb.appendLine("   * ОТВЕТ НА ATSP $code! *")
+            logCmd("010C", 1200, "010C")
+            logCmd("0105", 1200, "0105")
+            logCmd("0902", 1400, "0902")
+        }
+        logCmd("03", 1400, "03 @ 7E0")
 
-            // 4. Безопасная проверка MS-CAN через STN-команду STP 53 (ISO 15765 11-bit 125 kbps)
-            sb.appendLine()
-            sb.appendLine("--- Разведка MS-CAN (125 kbps, Кузов и Комфорт) ---")
-            onProgress("Переключение на MS-CAN (125 кбит/с)...")
-            val msSwitch = sendCommandInternal("STP 53", 1200)
-            sb.appendLine("[STP 53] -> $msSwitch")
-            if (!msSwitch.uppercase().contains("?")) {
-                val msNodes = listOf(
-                    "Кузовной модуль (BCM/CJB)" to "726",
-                    "Климат-контроль (HVAC)" to "733",
-                    "Пневма / Подвеска MS" to "764",
-                    "Парктроник (PAM)" to "736"
-                )
-                for ((title, header) in msNodes) {
-                    onProgress("MS-CAN: $title ($header)")
-                    sendCommandInternal("ATSH$header", 600)
-                    val r = sendCommandInternal("22F187", 1100).replace("\r", " ").replace("\n", " | ").trim()
-                    sb.appendLine("   $title ($header) 22F187 -> $r")
-                }
-            }
+        if (code == "6") {
+            logCmd("ATSH 7DF", 600, "ATSH 7DF")
+            logCmd("0100", 1400, "0100 @ 7DF")
+            logCmd("03", 1400, "03 @ 7DF")
+        }
+    }
 
-            // 5. Возврат адаптера в штатный режим HS-CAN / Автопротокол
-            onProgress("Возврат в штатный режим мониторинга...")
-            sendCommandInternal("ATH0", 600)
-            sendCommandInternal("ATSP0", 1000)
-            sendCommandInternal("ATSH7DF", 600)
-            sendCommandInternal("ATCRA", 600)
+    sb.appendLine()
+    sb.appendLine("--- Проверка заголовков на ATSP 6 (CAN 11/500) ---")
+    onProgress("Проверка заголовков ATSP 6...")
+    logCmd("ATSP 6", 800, "ATSP 6")
+    logCmd("ATH1", 600, "ATH1")
+    logCmd("ATCAF1", 600, "ATCAF1")
 
-            sb.appendLine()
-            sb.appendLine("=== КОНЕЦ ОТЧЁТА ===")
-            sb.toString()
+    val headers = listOf(
+        "7E0" to "ECM",
+        "7E1" to "TCM (ZF 6HP26)",
+        "760" to "ABS/DSC",
+        "764" to "RLM/EAS",
+        "720" to "IPC"
+    )
+    for ((hdr, title) in headers) {
+        sendCommandInternal("ATSH$hdr", 600)
+        logCmd("0100", 1200, "$title ($hdr) 0100")
+        logCmd("03", 1200, "$title ($hdr) 03")
+        logCmd("22F190", 1200, "$title ($hdr) 22F190")
+    }
+
+    sb.appendLine()
+    sb.appendLine("--- MS-CAN (STP 53) ---")
+    onProgress("Проверка MS-CAN...")
+    val msSwitch = sendCommandInternal("STP 53", 1200).replace("\r", " ").replace("\n", " | ").trim()
+    sb.appendLine("[STP 53] -> $msSwitch")
+    if (!msSwitch.uppercase().contains("?")) {
+        val msNodes = listOf("726" to "BCM", "733" to "HVAC", "764" to "EAS MS", "736" to "PAM")
+        for ((hdr, title) in msNodes) {
+            sendCommandInternal("ATSH$hdr", 600)
+            logCmd("22F187", 1100, "$title ($hdr) 22F187")
+        }
+    }
+
+    onProgress("Возврат в штатный режим...")
+    sendCommandInternal("ATH0", 600)
+    sendCommandInternal("ATSP0", 1000)
+    sendCommandInternal("ATSH7DF", 600)
+    sendCommandInternal("ATCRA", 600)
+
+    sb.appendLine()
+    sb.appendLine("=== КОНЕЦ ОТЧЁТА ===")
+    return sb.toString()
         }
     }
 }
