@@ -7,7 +7,6 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
 import android.content.Context
 import com.rrstamira.app.model.PairedBtDevice
-import com.rrstamira.app.model.VehicleProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -48,8 +47,8 @@ class BluetoothObdClient(private val context: Context) {
                 .map { dev ->
                     val name = dev.name ?: "Без имени"
                     val lower = name.lowercase(Locale.ROOT)
-                    val rec = lower.contains("vlinker") || lower.contains("vgate") ||
-                        lower.contains("obd") || lower.contains("elm") || lower.contains("stn")
+                    val rec = lower.contains("vlinker")  lower.contains("vgate") 
+                        lower.contains("obd")  lower.contains("elm")  lower.contains("stn")
                     PairedBtDevice(name = name, address = dev.address, isRecommended = rec)
                 }
                 .sortedWith(compareByDescending<PairedBtDevice> { it.isRecommended }.thenBy { it.name })
@@ -79,19 +78,19 @@ class BluetoothObdClient(private val context: Context) {
                 output = btSocket.outputStream
 
                 // Инициализация Vgate vLinker MC (STN чип)
-                sendCommandInternal("ATZ", 1800)
-                delay(250)
-                sendCommandInternal("ATE0", 800)
-                sendCommandInternal("ATL0", 800)
-                sendCommandInternal("ATS0", 800)
-                sendCommandInternal("ATH0", 800)
-                sendCommandInternal("ATAT1", 800)
-                sendCommandInternal("ATSP0", 1200)
+                sendCommandInternal("ATZ", 1800L)
+                delay(250L)
+                sendCommandInternal("ATE0", 800L)
+                sendCommandInternal("ATL0", 800L)
+                sendCommandInternal("ATS0", 800L)
+                sendCommandInternal("ATH0", 800L)
+                sendCommandInternal("ATAT1", 800L)
+                sendCommandInternal("ATSP0", 1200L)
                 // Прогреваем связь с CAN
-                val proto = sendCommandInternal("0100", 2500)
-                val info = sendCommandInternal("ATI", 800).replace("\\s+".toRegex(), " ").trim()
+                val proto = sendCommandInternal("0100", 2500L)
+                val info = sendCommandInternal("ATI", 800L).replace("\\s+".toRegex(), " ").trim()
 
-                val label = if (proto.uppercase().contains("4100")) {
+                val label = if (proto.uppercase(Locale.ROOT).contains("4100")) {
                     "Подключено ($info) — CAN активна"
                 } else {
                     "Подключено ($info) — включите зажигание"
@@ -128,7 +127,7 @@ class BluetoothObdClient(private val context: Context) {
         socket = null
     }
 
-    suspend fun sendCommand(command: String, timeoutMs: Long = 1200): String = withContext(Dispatchers.IO) {
+    suspend fun sendCommand(command: String, timeoutMs: Long = 1200L): String = withContext(Dispatchers.IO) {
         ioMutex.withLock {
             if (!isConnected) return@withLock ""
             sendCommandInternal(command, timeoutMs)
@@ -160,7 +159,7 @@ class BluetoothObdClient(private val context: Context) {
                         if (sb.contains(">")) break
                     }
                 } else {
-                    Thread.sleep(15)
+                    Thread.sleep(15L)
                 }
             }
             sb.toString().replace(">", "").trim()
@@ -176,118 +175,124 @@ class BluetoothObdClient(private val context: Context) {
     suspend fun runL322Recon(onProgress: (String) -> Unit): String = withContext(Dispatchers.IO) {
         ioMutex.withLock {
             val sb = StringBuilder()
-    val now = java.text.SimpleDateFormat("dd.MM.yyyy HH:mm:ss", java.util.Locale.getDefault())
-        .format(java.util.Date())
+            val now = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.getDefault()).format(Date())
 
-    sb.appendLine("=== RR_Stamira: ОТЧЁТ РАЗВЕДКИ БЛОКОВ (v2) ===")
-    sb.appendLine("Дата: $now")
-    sb.appendLine("Авто: Range Rover III (L322) 2006 MY (4.2 V8 Supercharged (AJ33S))")
-    sb.appendLine("VIN: SALLMAM346A238102")
-    sb.appendLine("-----------------------------------------")
+            sb.appendLine("=== RR_Stamira: ОТЧЁТ РАЗВЕДКИ БЛОКОВ (v2) ===")
+            sb.appendLine("Дата: $now")
+            sb.appendLine("Авто: Range Rover III (L322) 2006 MY (4.2 V8 Supercharged (AJ33S))")
+            sb.appendLine("VIN: SALLMAM346A238102")
+            sb.appendLine("-----------------------------------------")
 
-    suspend fun logCmd(cmd: String, timeout: Int = 800, label: String = cmd): String {
-        val raw = sendCommandInternal(cmd, timeout)
-        val clean = raw.replace("\r", " ").replace("\n", " | ").trim()
-        sb.appendLine("[$label] -> $clean")
-        return clean
-    }
+            suspend fun logCmd(cmd: String, timeoutMs: Long = 800L, label: String = cmd): String {
+                val raw = sendCommandInternal(cmd, timeoutMs)
+                val clean = raw.replace("\r", " ").replace("\n", " | ").trim()
+                sb.appendLine("[$label] -> $clean")
+                return clean
+            }
 
-    onProgress("Инициализация адаптера...")
-    logCmd("ATZ", 1200, "ATZ")
-    kotlinx.coroutines.delay(400)
-    logCmd("ATE0", 600, "ATE0")
-    logCmd("ATL0", 600, "ATL0")
-    logCmd("ATS1", 600, "ATS1")
-    logCmd("ATH1", 600, "ATH1")
-    logCmd("ATI", 600, "ATI")
-    logCmd("STDI", 600, "STDI")
-    logCmd("ATRV", 600, "ATRV")
+            onProgress("Инициализация адаптера...")
+            logCmd("ATZ", 1200L, "ATZ")
+            delay(400L)
+            logCmd("ATE0", 600L, "ATE0")
+            logCmd("ATL0", 600L, "ATL0")
+            logCmd("ATS1", 600L, "ATS1")
+            logCmd("ATH1", 600L, "ATH1")
+            logCmd("ATI", 600L, "ATI")
+            logCmd("STDI", 600L, "STDI")
+            logCmd("ATRV", 600L, "ATRV")
 
-    val protocols = listOf(
-        "3" to "ISO 9141-2 (5 baud)",
-        "4" to "ISO 14230-4 KWP (5 baud)",
-        "5" to "ISO 14230-4 KWP (fast)",
-        "6" to "CAN 11-bit 500k",
-        "7" to "CAN 29-bit 500k",
-        "8" to "CAN 11-bit 250k",
-        "9" to "CAN 29-bit 250k"
-    )
+            val protocols = listOf(
+                "3" to "ISO 9141-2 (5 baud)",
+                "4" to "ISO 14230-4 KWP (5 baud)",
+                "5" to "ISO 14230-4 KWP (fast)",
+                "6" to "CAN 11-bit 500k",
+                "7" to "CAN 29-bit 500k",
+                "8" to "CAN 11-bit 250k",
+                "9" to "CAN 29-bit 250k"
+            )
+            sb.appendLine()
+            sb.appendLine("--- Перебор протоколов ATSP 3..9 ---")
+            for ((code, name) in protocols) {
+                onProgress("Протокол ATSP $code ($name)...")
+                sb.appendLine()
+                sb.appendLine(">> ATSP $code ($name)")
+                logCmd("ATSP $code", 800L, "ATSP $code")
+                logCmd("ATDP", 600L, "ATDP")
+                logCmd("ATDPN", 600L, "ATDPN")
 
-    sb.appendLine()
-    sb.appendLine("--- Перебор протоколов ATSP 3..9 ---")
-    for ((code, name) in protocols) {
-        onProgress("Протокол ATSP $code ($name)...")
-        sb.appendLine()
-        sb.appendLine(">> ATSP $code ($name)")
-        logCmd("ATSP $code", 800, "ATSP $code")
-        logCmd("ATDP", 600, "ATDP")
-        logCmd("ATDPN", 600, "ATDPN")
+                if (code in setOf("6", "7", "8", "9")) {
+                    logCmd("ATCAF1", 600L, "ATCAF1")
+                    logCmd("ATCRA", 600L, "ATCRA")
+                    logCmd("ATSH 7E0", 600L, "ATSH 7E0")
+                }
 
-        if (code in listOf("6", "7", "8", "9")) {
-            logCmd("ATCAF1", 600, "ATCAF1")
-            logCmd("ATCRA", 600, "ATCRA")
-            logCmd("ATSH 7E0", 600, "ATSH 7E0")
-        }
+                val r0100 = logCmd("0100", 1400L, "0100 @ 7E0")
+                if (
+                    r0100.contains("41 00") ||
+                    r0100.contains("4100") ||
+                    r0100.contains("7E8") ||
+                    r0100.contains("7F")
+                ) {
+                    sb.appendLine("   * ОТВЕТ НА ATSP $code! *")
+                    logCmd("010C", 1200L, "010C")
+                    logCmd("0105", 1200L, "0105")
+                    logCmd("0902", 1400L, "0902")
+                }
+                logCmd("03", 1400L, "03 @ 7E0")
 
-        val r0100 = logCmd("0100", 1400, "0100 @ 7E0")
-        if (r0100.contains("41 00")  r0100.contains("4100")  r0100.contains("7E8") || r0100.contains("7F")) {
-            sb.appendLine("   * ОТВЕТ НА ATSP $code! *")
-            logCmd("010C", 1200, "010C")
-            logCmd("0105", 1200, "0105")
-            logCmd("0902", 1400, "0902")
-        }
-        logCmd("03", 1400, "03 @ 7E0")
+                if (code == "6") {
+                    logCmd("ATSH 7DF", 600L, "ATSH 7DF")
+                    logCmd("0100", 1400L, "0100 @ 7DF")
+                    logCmd("03", 1400L, "03 @ 7DF")
+                }
+            }
 
-        if (code == "6") {
-            logCmd("ATSH 7DF", 600, "ATSH 7DF")
-            logCmd("0100", 1400, "0100 @ 7DF")
-            logCmd("03", 1400, "03 @ 7DF")
-        }
-    }
+            sb.appendLine()
+            sb.appendLine("--- Проверка заголовков на ATSP 6 (CAN 11/500) ---")
+            onProgress("Проверка заголовков ATSP 6...")
+            logCmd("ATSP 6", 800L, "ATSP 6")
+            logCmd("ATH1", 600L, "ATH1")
+            logCmd("ATCAF1", 600L, "ATCAF1")
 
-    sb.appendLine()
-    sb.appendLine("--- Проверка заголовков на ATSP 6 (CAN 11/500) ---")
-    onProgress("Проверка заголовков ATSP 6...")
-    logCmd("ATSP 6", 800, "ATSP 6")
-    logCmd("ATH1", 600, "ATH1")
-    logCmd("ATCAF1", 600, "ATCAF1")
+            val headers = listOf(
+                "7E0" to "ECM",
+                "7E1" to "TCM (ZF 6HP26)",
+                "760" to "ABS/DSC",
+                "764" to "RLM/EAS",
+                "720" to "IPC"
+            )
+            for ((hdr, title) in headers) {
+                sendCommandInternal("ATSH$hdr", 600L)
+                logCmd("0100", 1200L, "$title ($hdr) 0100")
+                logCmd("03", 1200L, "$title ($hdr) 03")
+                logCmd("22F190", 1200L, "$title ($hdr) 22F190")
+            }
 
-    val headers = listOf(
-        "7E0" to "ECM",
-        "7E1" to "TCM (ZF 6HP26)",
-        "760" to "ABS/DSC",
-        "764" to "RLM/EAS",
-        "720" to "IPC"
-    )
-    for ((hdr, title) in headers) {
-        sendCommandInternal("ATSH$hdr", 600)
-        logCmd("0100", 1200, "$title ($hdr) 0100")
-        logCmd("03", 1200, "$title ($hdr) 03")
-        logCmd("22F190", 1200, "$title ($hdr) 22F190")
-    }
+            sb.appendLine()
+            sb.appendLine("--- MS-CAN (STP 53) ---")
+            onProgress("Проверка MS-CAN...")
+            val msSwitch = sendCommandInternal("STP 53", 1200L)
+                .replace("\r", " ")
+                .replace("\n", " | ")
+                .trim()
+            sb.appendLine("[STP 53] -> $msSwitch")
+            if (!msSwitch.uppercase(Locale.ROOT).contains("?")) {
+                val msNodes = listOf("726" to "BCM", "733" to "HVAC", "764" to "EAS MS", "736" to "PAM")
+                for ((hdr, title) in msNodes) {
+                    sendCommandInternal("ATSH$hdr", 600L)
+                    logCmd("22F187", 1100L, "$title ($hdr) 22F187")
+                }
+            }
 
-    sb.appendLine()
-    sb.appendLine("--- MS-CAN (STP 53) ---")
-    onProgress("Проверка MS-CAN...")
-    val msSwitch = sendCommandInternal("STP 53", 1200).replace("\r", " ").replace("\n", " | ").trim()
-    sb.appendLine("[STP 53] -> $msSwitch")
-    if (!msSwitch.uppercase().contains("?")) {
-        val msNodes = listOf("726" to "BCM", "733" to "HVAC", "764" to "EAS MS", "736" to "PAM")
-        for ((hdr, title) in msNodes) {
-            sendCommandInternal("ATSH$hdr", 600)
-            logCmd("22F187", 1100, "$title ($hdr) 22F187")
-        }
-    }
+            onProgress("Возврат в штатный режим...")
+            sendCommandInternal("ATH0", 600L)
+            sendCommandInternal("ATSP0", 1000L)
+            sendCommandInternal("ATSH7DF", 600L)
+            sendCommandInternal("ATCRA", 600L)
 
-    onProgress("Возврат в штатный режим...")
-    sendCommandInternal("ATH0", 600)
-    sendCommandInternal("ATSP0", 1000)
-    sendCommandInternal("ATSH7DF", 600)
-    sendCommandInternal("ATCRA", 600)
-
-    sb.appendLine()
-    sb.appendLine("=== КОНЕЦ ОТЧЁТА ===")
-    return sb.toString()
+            sb.appendLine()
+            sb.appendLine("=== КОНЕЦ ОТЧЁТА ===")
+            return@withLock sb.toString()
         }
     }
 }
