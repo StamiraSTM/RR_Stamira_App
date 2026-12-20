@@ -21,278 +21,276 @@ import java.util.UUID
 
 class BluetoothObdClient(private val context: Context) {
 
-    companion object {
-        private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
-    }
+companion object {
+private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+}
 
-    private val ioMutex = Mutex()
-    private var socket: BluetoothSocket? = null
-    private var input: InputStream? = null
-    private var output: OutputStream? = null
+private val ioMutex = Mutex()
+private var socket: BluetoothSocket? = null
+private var input: InputStream? = null
+private var output: OutputStream? = null
 
-    val isConnected: Boolean
-        get() = socket?.isConnected == true
+val isConnected: Boolean
+get() = socket?.isConnected == true
 
-    private fun getAdapter(): BluetoothAdapter? {
-        val mgr = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        return mgr?.adapter
-    }
+private fun getAdapter(): BluetoothAdapter? {
+val mgr = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+return mgr?.adapter
+}
 
-    @SuppressLint("MissingPermission")
-    fun getPairedDevices(): List<PairedBtDevice> {
-        val adapter = getAdapter() ?: return emptyList()
-        if (!adapter.isEnabled) return emptyList()
-        return try {
-            adapter.bondedDevices
-                .map { dev ->
-                    val name = dev.name ?: "Без имени"
-                    val lower = name.lowercase(Locale.ROOT)
-                    val rec = lower.contains("vlinker")  lower.contains("vgate") 
-                        lower.contains("obd")  lower.contains("elm")  lower.contains("stn")
-                    PairedBtDevice(name = name, address = dev.address, isRecommended = rec)
-                }
-                .sortedWith(compareByDescending<PairedBtDevice> { it.isRecommended }.thenBy { it.name })
-        } catch (_: SecurityException) {
-            emptyList()
-        }
-    }
+@SuppressLint("MissingPermission")
+fun getPairedDevices(): List {
+val adapter = getAdapter() ?: return emptyList()
+if (!adapter.isEnabled) return emptyList()
+return try {
+adapter.bondedDevices
+.map { dev ->
+val name = dev.name ?: "Без имени"
+val lower = name.lowercase(Locale.ROOT)
+val rec = lower.contains("vlinker") ||
+lower.contains("vgate") ||
+lower.contains("obd") ||
+lower.contains("elm") ||
+lower.contains("stn")
+PairedBtDevice(name = name, address = dev.address, isRecommended = rec)
+}
+.sortedWith(compareByDescending { it.isRecommended }.thenBy { it.name })
+} catch (_: SecurityException) {
+emptyList()
+}
+}
 
-    @SuppressLint("MissingPermission")
-    suspend fun connect(macAddress: String): Result<String> = withContext(Dispatchers.IO) {
-        ioMutex.withLock {
-            try {
-                disconnectInternal()
-                val adapter = getAdapter()
-                    ?: return@withContext Result.failure(IllegalStateException("Bluetooth недоступен на устройстве"))
-                if (!adapter.isEnabled) {
-                    return@withContext Result.failure(IllegalStateException("Включите Bluetooth на телефоне"))
-                }
+@SuppressLint("MissingPermission")
+suspend fun connect(macAddress: String): Result = withContext(Dispatchers.IO) {
+ioMutex.withLock {
+try {
+disconnectInternal()
+val adapter = getAdapter()
+?: return@withContext Result.failure(IllegalStateException("Bluetooth недоступен на устройстве"))
+if (!adapter.isEnabled) {
+return@withContext Result.failure(IllegalStateException("Включите Bluetooth на телефоне"))
+}
 
-                adapter.cancelDiscovery()
-                val device: BluetoothDevice = adapter.getRemoteDevice(macAddress)
-                val btSocket = device.createRfcommSocketToServiceRecord(SPP_UUID)
-                btSocket.connect()
+adapter.cancelDiscovery()
+val device: BluetoothDevice = adapter.getRemoteDevice(macAddress)
+val btSocket = device.createRfcommSocketToServiceRecord(SPP_UUID)
+btSocket.connect()
 
-                socket = btSocket
-                input = btSocket.inputStream
-                output = btSocket.outputStream
+socket = btSocket
+input = btSocket.inputStream
+output = btSocket.outputStream
 
-                // Инициализация Vgate vLinker MC (STN чип)
-                sendCommandInternal("ATZ", 1800L)
-                delay(250L)
-                sendCommandInternal("ATE0", 800L)
-                sendCommandInternal("ATL0", 800L)
-                sendCommandInternal("ATS0", 800L)
-                sendCommandInternal("ATH0", 800L)
-                sendCommandInternal("ATAT1", 800L)
-                sendCommandInternal("ATSP0", 1200L)
-                // Прогреваем связь с CAN
-                val proto = sendCommandInternal("0100", 2500L)
-                val info = sendCommandInternal("ATI", 800L).replace("\\s+".toRegex(), " ").trim()
+// Инициализация Vgate vLinker MC (STN чип)
+sendCommandInternal("ATZ", 1800L)
+delay(250L)
+sendCommandInternal("ATE0", 800L)
+sendCommandInternal("ATL0", 800L)
+sendCommandInternal("ATS0", 800L)
+sendCommandInternal("ATH0", 800L)
+sendCommandInternal("ATAT1", 800L)
+sendCommandInternal("ATSP0", 1200L)
+// Прогреваем связь с CAN
+val proto = sendCommandInternal("0100", 2500L)
+val info = sendCommandInternal("ATI", 800L).replace("\s+".toRegex(), " ").trim()
 
-                val label = if (proto.uppercase(Locale.ROOT).contains("4100")) {
-                    "Подключено ($info) — CAN активна"
-                } else {
-                    "Подключено ($info) — включите зажигание"
-                }
-                Result.success(label)
-            } catch (e: Exception) {
-                disconnectInternal()
-                Result.failure(e)
-            }
-        }
-    }
+val label = if (proto.uppercase(Locale.ROOT).contains("4100")) {
+"Подключено (latex
+info) — CAN активна" } else { "Подключено (
 
-    suspend fun disconnect() = withContext(Dispatchers.IO) {
-        ioMutex.withLock {
-            disconnectInternal()
-        }
-    }
+info) — включите зажигание"
+}
+Result.success(label)
+} catch (e: Exception) {
+disconnectInternal()
+Result.failure(e)
+}
+}
+}
 
-    private fun disconnectInternal() {
-        try {
-            input?.close()
-        } catch (_: Exception) {
-        }
-        try {
-            output?.close()
-        } catch (_: Exception) {
-        }
-        try {
-            socket?.close()
-        } catch (_: Exception) {
-        }
-        input = null
-        output = null
-        socket = null
-    }
+suspend fun disconnect() = withContext(Dispatchers.IO) {
+ioMutex.withLock {
+disconnectInternal()
+}
+}
 
-    suspend fun sendCommand(command: String, timeoutMs: Long = 1200L): String = withContext(Dispatchers.IO) {
-        ioMutex.withLock {
-            if (!isConnected) return@withLock ""
-            sendCommandInternal(command, timeoutMs)
-        }
-    }
+private fun disconnectInternal() {
+try {
+input?.close()
+} catch (: Exception) {
+}
+try {
+output?.close()
+} catch (: Exception) {
+}
+try {
+socket?.close()
+} catch (_: Exception) {
+}
+input = null
+output = null
+socket = null
+}
 
-    private fun sendCommandInternal(command: String, timeoutMs: Long): String {
-        val out = output ?: return ""
-        val inp = input ?: return ""
-        return try {
-            // Очищаем остатки во входном буфере
-            while (inp.available() > 0) {
-                inp.read()
-            }
-            out.write((command.trim() + "\r").toByteArray(Charsets.US_ASCII))
-            out.flush()
+suspend fun sendCommand(command: String, timeoutMs: Long = 1200L): String = withContext(Dispatchers.IO) {
+ioMutex.withLock {
+if (!isConnected) return@withLock ""
+sendCommandInternal(command, timeoutMs)
+}
+}
 
-            val sb = StringBuilder()
-            val deadline = System.currentTimeMillis() + timeoutMs
-            val buf = ByteArray(256)
+private fun sendCommandInternal(command: String, timeoutMs: Long): String {
+val out = output ?: return ""
+val inp = input ?: return ""
+return try {
+// Очищаем остатки во входном буфере
+while (inp.available() > 0) {
+inp.read()
+}
+out.write((command.trim() + "\r").toByteArray(Charsets.US_ASCII))
+out.flush()
 
-            while (System.currentTimeMillis() < deadline) {
-                val avail = inp.available()
-                if (avail > 0) {
-                    val readCount = inp.read(buf, 0, minOf(avail, buf.size))
-                    if (readCount > 0) {
-                        val chunk = String(buf, 0, readCount, Charsets.US_ASCII)
-                        sb.append(chunk)
-                        if (sb.contains(">")) break
-                    }
-                } else {
-                    Thread.sleep(15L)
-                }
-            }
-            sb.toString().replace(">", "").trim()
-        } catch (_: Exception) {
-            ""
-        }
-    }
+val sb = StringBuilder()
+val deadline = System.currentTimeMillis() + timeoutMs
+val buf = ByteArray(256)
 
-    /**
-     * Полная разведка блоков Range Rover L322 (2006MY, 4.2 SC) через vLinker MC.
-     * Сохраняет детальный текстовый отчёт для точной подгонки расширенных PID/DID под конкретную прошивку.
-     */
-    suspend fun runL322Recon(onProgress: (String) -> Unit): String = withContext(Dispatchers.IO) {
-        ioMutex.withLock {
-            val sb = StringBuilder()
-            val now = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.getDefault()).format(Date())
+while (System.currentTimeMillis() < deadline) {
+val avail = inp.available()
+if (avail > 0) {
+val readCount = inp.read(buf, 0, minOf(avail, buf.size))
+if (readCount > 0) {
+val chunk = String(buf, 0, readCount, Charsets.US_ASCII)
+sb.append(chunk)
+if (sb.contains(">")) break
+}
+} else {
+Thread.sleep(15L)
+}
+}
+sb.toString().replace(">", "").trim()
+} catch (_: Exception) {
+""
+}
+}
 
-            sb.appendLine("=== RR_Stamira: ОТЧЁТ РАЗВЕДКИ БЛОКОВ (v2) ===")
-            sb.appendLine("Дата: $now")
-            sb.appendLine("Авто: Range Rover III (L322) 2006 MY (4.2 V8 Supercharged (AJ33S))")
-            sb.appendLine("VIN: SALLMAM346A238102")
-            sb.appendLine("-----------------------------------------")
+/**
+* Полная разведка блоков Range Rover L322 (2006MY, 4.2 SC) через vLinker MC.
+* Сохраняет детальный текстовый отчёт для точной подгонки расширенных PID/DID под конкретную прошивку.
+*/
+suspend fun runL322Recon(onProgress: (String) -> Unit): String = withContext(Dispatchers.IO) {
+ioMutex.withLock {
+val sb = StringBuilder()
+val now = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.getDefault()).format(Date())
 
-            suspend fun logCmd(cmd: String, timeoutMs: Long = 800L, label: String = cmd): String {
-                val raw = sendCommandInternal(cmd, timeoutMs)
-                val clean = raw.replace("\r", " ").replace("\n", " | ").trim()
-                sb.appendLine("[$label] -> $clean")
-                return clean
-            }
+sb.appendLine("=== RR_Stamira: ОТЧЁТ РАЗВЕДКИ БЛОКОВ (v2) ===")
+sb.appendLine("Дата: $`now")
+sb.appendLine("Авто: Range Rover III (L322) 2006 MY (4.2 V8 Supercharged (AJ33S))")
+sb.appendLine("VIN: SALLMAM346A238102")
+sb.appendLine("-----------------------------------------")
 
-            onProgress("Инициализация адаптера...")
-            logCmd("ATZ", 1200L, "ATZ")
-            delay(400L)
-            logCmd("ATE0", 600L, "ATE0")
-            logCmd("ATL0", 600L, "ATL0")
-            logCmd("ATS1", 600L, "ATS1")
-            logCmd("ATH1", 600L, "ATH1")
-            logCmd("ATI", 600L, "ATI")
-            logCmd("STDI", 600L, "STDI")
-            logCmd("ATRV", 600L, "ATRV")
+suspend fun logCmd(cmd: String, timeoutMs: Long = 800L, label: String = cmd): String {
+val raw = sendCommandInternal(cmd, timeoutMs)
+val clean = raw.replace("\r", " ").replace("\n", " | ").trim()
+sb.appendLine("[$label] -> $clean")
+return clean
+}
 
-            val protocols = listOf(
-                "3" to "ISO 9141-2 (5 baud)",
-                "4" to "ISO 14230-4 KWP (5 baud)",
-                "5" to "ISO 14230-4 KWP (fast)",
-                "6" to "CAN 11-bit 500k",
-                "7" to "CAN 29-bit 500k",
-                "8" to "CAN 11-bit 250k",
-                "9" to "CAN 29-bit 250k"
-            )
-            sb.appendLine()
-            sb.appendLine("--- Перебор протоколов ATSP 3..9 ---")
-            for ((code, name) in protocols) {
-                onProgress("Протокол ATSP $code ($name)...")
-                sb.appendLine()
-                sb.appendLine(">> ATSP $code ($name)")
-                logCmd("ATSP $code", 800L, "ATSP $code")
-                logCmd("ATDP", 600L, "ATDP")
-                logCmd("ATDPN", 600L, "ATDPN")
+onProgress("Инициализация адаптера...")
+logCmd("ATZ", 1200L, "ATZ")
+delay(400L)
+logCmd("ATE0", 600L, "ATE0")
+logCmd("ATL0", 600L, "ATL0")
+logCmd("ATS1", 600L, "ATS1")
+logCmd("ATH1", 600L, "ATH1")
+logCmd("ATI", 600L, "ATI")
+logCmd("STDI", 600L, "STDI")
+logCmd("ATRV", 600L, "ATRV")
 
-                if (code in setOf("6", "7", "8", "9")) {
-                    logCmd("ATCAF1", 600L, "ATCAF1")
-                    logCmd("ATCRA", 600L, "ATCRA")
-                    logCmd("ATSH 7E0", 600L, "ATSH 7E0")
-                }
+val protocols = listOf(
+"3" to "ISO 9141-2 (5 baud)",
+"4" to "ISO 14230-4 KWP (5 baud)",
+"5" to "ISO 14230-4 KWP (fast)",
+"6" to "CAN 11-bit 500k",
+"7" to "CAN 29-bit 500k",
+"8" to "CAN 11-bit 250k",
+"9" to "CAN 29-bit 250k"
+)
 
-                val r0100 = logCmd("0100", 1400L, "0100 @ 7E0")
-                if (
-                    r0100.contains("41 00") ||
-                    r0100.contains("4100") ||
-                    r0100.contains("7E8") ||
-                    r0100.contains("7F")
-                ) {
-                    sb.appendLine("   * ОТВЕТ НА ATSP $code! *")
-                    logCmd("010C", 1200L, "010C")
-                    logCmd("0105", 1200L, "0105")
-                    logCmd("0902", 1400L, "0902")
-                }
-                logCmd("03", 1400L, "03 @ 7E0")
+sb.appendLine()
+sb.appendLine("--- Перебор протоколов ATSP 3..9 ---")
+for ((code, name) in protocols) {
+onProgress("Протокол ATSP $code ($name)...")
+sb.appendLine()
+sb.appendLine(">> ATSP $code ($name)")
+logCmd("ATSP $code", 800L, "ATSP $code")
+logCmd("ATDP", 600L, "ATDP")
+logCmd("ATDPN", 600L, "ATDPN")
 
-                if (code == "6") {
-                    logCmd("ATSH 7DF", 600L, "ATSH 7DF")
-                    logCmd("0100", 1400L, "0100 @ 7DF")
-                    logCmd("03", 1400L, "03 @ 7DF")
-                }
-            }
+if (code in setOf("6", "7", "8", "9")) {
+logCmd("ATCAF1", 600L, "ATCAF1")
+logCmd("ATCRA", 600L, "ATCRA")
+logCmd("ATSH 7E0", 600L, "ATSH 7E0")
+}
 
-            sb.appendLine()
-            sb.appendLine("--- Проверка заголовков на ATSP 6 (CAN 11/500) ---")
-            onProgress("Проверка заголовков ATSP 6...")
-            logCmd("ATSP 6", 800L, "ATSP 6")
-            logCmd("ATH1", 600L, "ATH1")
-            logCmd("ATCAF1", 600L, "ATCAF1")
+val r0100 = logCmd("0100", 1400L, "0100 @ 7E0")
+if (
+r0100.contains("41 00") ||
+r0100.contains("4100") ||
+r0100.contains("7E8") ||
+r0100.contains("7F")
+) {
+sb.appendLine(" * ОТВЕТ НА ATSP `$code! *")
+logCmd("010C", 1200L, "010C")
+logCmd("0105", 1200L, "0105")
+logCmd("0902", 1400L, "0902")
+}
+logCmd("03", 1400L, "03 @ 7E0")
 
-            val headers = listOf(
-                "7E0" to "ECM",
-                "7E1" to "TCM (ZF 6HP26)",
-                "760" to "ABS/DSC",
-                "764" to "RLM/EAS",
-                "720" to "IPC"
-            )
-            for ((hdr, title) in headers) {
-                sendCommandInternal("ATSH$hdr", 600L)
-                logCmd("0100", 1200L, "$title ($hdr) 0100")
-                logCmd("03", 1200L, "$title ($hdr) 03")
-                logCmd("22F190", 1200L, "$title ($hdr) 22F190")
-            }
+if (code == "6") {
+logCmd("ATSH 7DF", 600L, "ATSH 7DF")
+logCmd("0100", 1400L, "0100 @ 7DF")
+logCmd("03", 1400L, "03 @ 7DF")
+}
+}
 
-            sb.appendLine()
-            sb.appendLine("--- MS-CAN (STP 53) ---")
-            onProgress("Проверка MS-CAN...")
-            val msSwitch = sendCommandInternal("STP 53", 1200L)
-                .replace("\r", " ")
-                .replace("\n", " | ")
-                .trim()
-            sb.appendLine("[STP 53] -> $msSwitch")
-            if (!msSwitch.uppercase(Locale.ROOT).contains("?")) {
-                val msNodes = listOf("726" to "BCM", "733" to "HVAC", "764" to "EAS MS", "736" to "PAM")
-                for ((hdr, title) in msNodes) {
-                    sendCommandInternal("ATSH$hdr", 600L)
-                    logCmd("22F187", 1100L, "$title ($hdr) 22F187")
-                }
-            }
+sb.appendLine()
+sb.appendLine("--- Проверка заголовков на ATSP 6 (CAN 11/500) ---")
+onProgress("Проверка заголовков ATSP 6...")
+logCmd("ATSP 6", 800L, "ATSP 6")
+logCmd("ATH1", 600L, "ATH1")
+logCmd("ATCAF1", 600L, "ATCAF1")
 
-            onProgress("Возврат в штатный режим...")
-            sendCommandInternal("ATH0", 600L)
-            sendCommandInternal("ATSP0", 1000L)
-            sendCommandInternal("ATSH7DF", 600L)
-            sendCommandInternal("ATCRA", 600L)
+val headers = listOf(
+"7E0" to "ECM",
+"7E1" to "TCM (ZF 6HP26)",
+"760" to "ABS/DSC",
+"764" to "RLM/EAS",
+"720" to "IPC"
+)
+for ((hdr, title) in headers) {
+sendCommandInternal("ATSHtitle (title (title ($`hdr) 22F190")
+}
 
-            sb.appendLine()
-            sb.appendLine("=== КОНЕЦ ОТЧЁТА ===")
-            return@withLock sb.toString()
-        }
-    }
+sb.appendLine()
+sb.appendLine("--- MS-CAN (STP 53) ---")
+onProgress("Проверка MS-CAN...")
+val msSwitch = sendCommandInternal("STP 53", 1200L)
+.replace("\r", " ")
+.replace("\n", " | ")
+.trim()
+sb.appendLine("[STP 53] -> $msSwitch") if (!msSwitch.uppercase(Locale.ROOT).contains("?")) { val msNodes = listOf("726" to "BCM", "733" to "HVAC", "764" to "EAS MS", "736" to "PAM") for ((hdr, title) in msNodes) { sendCommandInternal("ATSH$hdr", 600L)
+logCmd("22F187", 1100L, "`$title ($hdr) 22F187")
+}
+}
+
+onProgress("Возврат в штатный режим...")
+sendCommandInternal("ATH0", 600L)
+sendCommandInternal("ATSP0", 1000L)
+sendCommandInternal("ATSH7DF", 600L)
+sendCommandInternal("ATCRA", 600L)
+
+sb.appendLine()
+sb.appendLine("=== КОНЕЦ ОТЧЁТА ===")
+return@withLock sb.toString()
+}
+}
 }
