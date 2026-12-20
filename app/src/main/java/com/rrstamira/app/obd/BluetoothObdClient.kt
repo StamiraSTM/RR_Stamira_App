@@ -292,6 +292,13 @@ class BluetoothObdClient(private val context: Context) {
             sb.appendLine()
             sb.appendLine("=== КОНЕЦ ОТЧЁТА ===")
             return@withLock sb.toString()
+                        sendCommandInternal("ATSP0", 600L)
+            sendCommandInternal("ATCAF1", 600L)
+            sendCommandInternal("ATSH7DF", 600L)
+            sendCommandInternal("ATST64", 600L)
+            sb.appendLine("[RESTORE] -> ATSP0 / ATCAF1 / ATSH7DF / ATST64")
+            return@withLock sb.toString()
+
         }
     }
 }
