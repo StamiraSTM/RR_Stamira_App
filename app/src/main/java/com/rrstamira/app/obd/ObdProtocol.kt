@@ -2,33 +2,34 @@ package com.rrstamira.app.obd
 
 import com.rrstamira.app.data.DtcDictionary
 import com.rrstamira.app.model.DtcItem
+import java.util.Locale
 
 object ObdProtocol {
 
     /**
-     * Извлекает полезные байты ответа для Mode 01 (например, запрос "0105" -> ищем "4105" и берём байты после него).
+     * Извлекает полезные байты ответа для Mode 01 (например, "0105" -> ищем "4105").
      */
     fun extractMode01Bytes(raw: String, pidHex: String): List<Int>? {
-        val cleaned = cleanHexResponse(raw)
-        if (cleaned.isEmpty()) return null
-        val target = "41" + pidHex.uppercase()
-        val idx = cleaned.indexOf(target)
-        if (idx < 0) return null
-        val payloadHex = cleaned.substring(idx + target.length)
-        return hexToBytes(payloadHex)
+        val target = "41" + pidHex.uppercase(Locale.ROOT)
+        return extractPayloadAfterMarker(raw, target)
     }
 
     /**
-     * Извлекает полезные байты ответа для UDS Mode 22 (например, запрос "221E1C" -> ищем "621E1C").
+     * Извлекает полезные байты ответа для UDS Mode 22 (например, "221E1C" -> ищем "621E1C").
      */
     fun extractMode22Bytes(raw: String, didHex: String): List<Int>? {
+        val target = "62" + didHex.uppercase(Locale.ROOT)
+        return extractPayloadAfterMarker(raw, target)
+    }
+
+    private fun extractPayloadAfterMarker(raw: String, marker: String): List<Int>? {
         val cleaned = cleanHexResponse(raw)
         if (cleaned.isEmpty()) return null
-        val target = "62" + didHex.uppercase()
-        val idx = cleaned.indexOf(target)
+        val idx = cleaned.indexOf(marker)
         if (idx < 0) return null
-        val payloadHex = cleaned.substring(idx + target.length)
-        return hexToBytes(payloadHex)
+        val payloadHex = cleaned.substring(idx + marker.length)
+        val bytes = hexToBytes(payloadHex)
+        return if (bytes.isEmpty()) null else bytes
     }
 
     fun parseVoltageAtRv(raw: String): Double? {
@@ -96,12 +97,6 @@ object ObdProtocol {
         return if (b.isNotEmpty()) b[0] * 100.0 / 255.0 else null
     }
 
-    /**
-     * Давление в топливной рампе (в барах).
-     * PID 22 = относительное давление ((A*256+B)*0.079 кПа),
-     * PID 23 = манометрическое ((A*256+B)*10 кПа),
-     * PID 0A = базовое (A*3 кПа).
-     */
     fun parseFuelRailBarPid22(raw: String): Double? {
         val b = extractMode01Bytes(raw, "22") ?: return null
         if (b.size < 2) return null
@@ -127,53 +122,38 @@ object ObdProtocol {
         return if (b.size >= 2) ((b[0] * 256) + b[1]) / 1000.0 else null
     }
 
-    /**
-     * Напряжение узкополосного лямбда-зонда (PID 14, 15, 18, 19): A / 200 В
-     */
     fun parseNarrowO2Voltage(raw: String, pidHex: String): Double? {
         val b = extractMode01Bytes(raw, pidHex) ?: return null
         return if (b.isNotEmpty()) b[0] / 200.0 else null
     }
 
-    /**
-     * Напряжение широкополосного лямбда-зонда (PID 24..2B): ((C*256)+D) * 8 / 65536 В
-     */
     fun parseWidebandO2Voltage(raw: String, pidHex: String): Double? {
         val b = extractMode01Bytes(raw, pidHex) ?: return null
         return if (b.size >= 4) (((b[2] * 256) + b[3]) * 8.0) / 65536.0 else null
     }
 
-    /**
-     * Расширенный разбор температуры АКПП ZF 6HP26 (DID 1E1C / 1940 / 11BD).
-     */
     fun parseAtfTempDid(raw: String, didHex: String): Double? {
         val b = extractMode22Bytes(raw, didHex) ?: return null
         if (b.isEmpty()) return null
         val temp = when {
             didHex.equals("1E1C", ignoreCase = true) && b.size >= 2 -> {
                 val raw16 = (b[0] * 256) + b[1]
-                // Стандартное масштабирование JLR: (raw - 40) или signed/10
-                if (raw16 in 10..200) raw16 - 40.0 else (b[0] - 40.0)
+                if (raw16 in 50..200) raw16 - 40.0 else (b[0] - 40.0)
             }
             else -> b[0] - 40.0
         }
         return if (temp in -35.0..165.0) temp else null
     }
 
-    /**
-     * Парсер кодов ошибок для Mode 03 (префикс 43), Mode 07 (47), Mode 0A (4A).
-     */
     fun parseDtcResponse(raw: String, expectedPrefix: String, categoryRu: String): List<DtcItem> {
         val cleaned = cleanHexResponse(raw)
         if (cleaned.isEmpty()) return emptyList()
-        val idx = cleaned.indexOf(expectedPrefix.uppercase())
+        val prefix = expectedPrefix.uppercase(Locale.ROOT)
+        val idx = cleaned.indexOf(prefix)
         if (idx < 0) return emptyList()
 
-        // После 43/47/4A в CAN иногда идёт 1 байт счётчика DTC; на ISO-TP проверяем длину
-        var payload = cleaned.substring(idx + 2)
-        // Убираем хвостовые нули или короткие остатки
-        if (payload.length % 4 == 2) {
-            // Первый байт был количеством кодов (стандарт CAN 15765)
+        var payload = cleaned.substring(idx + prefix.length)
+        if (payload.length % 4 == 2 && payload.length >= 6) {
             payload = payload.substring(2)
         }
 
@@ -200,37 +180,35 @@ object ObdProtocol {
     }
 
     fun cleanHexResponse(raw: String): String {
-        val upper = raw.uppercase()
-        if (upper.contains("NO DATA") || upper.contains("UNABLE TO CONNECT") ||
-            upper.contains("BUS INIT") || upper.contains("ERROR") || upper.contains("?")
-        ) {
-            // Иногда часть строк содержит SEARCHING..., а ниже валидный ответ — фильтруем построчно
-            val validLines = upper.lines()
-                .map { it.trim() }
-                .filter { line ->
-                    line.isNotEmpty() &&
-                        !line.contains("SEARCHING") &&
-                        !line.contains("NO DATA") &&
-                        !line.contains("STOPPED") &&
-                        !line.contains("ERROR") &&
-                        !line.contains("UNABLE") &&
-                        !line.contains("?")
-                }
-            if (validLines.isEmpty()) return ""
-            return validLines.joinToString("") { stripCanFramePrefix(it) }
-                .replace(Regex("[^0-9A-F]"), "")
-        }
-
-        return upper.lines()
+        val upper = raw.uppercase(Locale.ROOT)
+        val validLines = upper.lines()
             .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.contains("SEARCHING") }
-            .joinToString("") { stripCanFramePrefix(it) }
-            .replace(Regex("[^0-9A-F]"), "")
+            .filter { line ->
+                line.isNotEmpty() &&
+                    !line.contains("SEARCHING") &&
+                    !line.contains("NO DATA") &&
+                    !line.contains("STOPPED") &&
+                    !line.contains("BUS INIT") &&
+                    !line.contains("UNABLE TO CONNECT") &&
+                    !line.contains("?")
+            }
+        if (validLines.isEmpty()) return ""
+
+        return validLines.joinToString("") { line ->
+            val noFramePrefix = stripCanFramePrefix(line)
+            val tokens = noFramePrefix.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val normalizedTokens = if (tokens.size >= 2 && tokens[0].matches(Regex("[0-9A-F]{3}"))) {
+                // Срезаем 3-символьный CAN-заголовок (например 7E8, 7E9, 764)
+                tokens.drop(1)
+            } else {
+                tokens
+            }
+            normalizedTokens.joinToString("")
+        }.replace(Regex("[^0-9A-F]"), "")
     }
 
     private fun stripCanFramePrefix(line: String): String {
-        // Убираем префиксы многокадровых ответов ISO-TP вида "0:" "1:" "2:"
-        return line.replace(Regex("^[0-9A-F]:"), "")
+        return line.replace(Regex("^[0-9A-F]:\\s*"), "")
     }
 
     private fun hexToBytes(hex: String): List<Int> {
