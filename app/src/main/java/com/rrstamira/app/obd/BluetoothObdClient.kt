@@ -172,10 +172,10 @@ class BluetoothObdClient(private val context: Context) {
 
     suspend fun runL322Recon(onProgress: (String) -> Unit): String = withContext(Dispatchers.IO) {
         ioMutex.withLock {
-            val sb = StringBuilder()
+                        val sb = StringBuilder()
             val now = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.getDefault()).format(Date())
 
-            sb.appendLine("=== RR_Stamira: ОТЧЁТ РАЗВЕДКИ БЛОКОВ (v2) ===")
+            sb.appendLine("=== RR_Stamira: ОТЧЁТ РАЗВЕДКИ БЛОКОВ (v3) ===")
             sb.appendLine("Дата: $now")
             sb.appendLine("Авто: Range Rover III (L322) 2006 MY (4.2 V8 Supercharged (AJ33S))")
             sb.appendLine("VIN: SALLMAM346A238102")
@@ -188,16 +188,16 @@ class BluetoothObdClient(private val context: Context) {
                 return clean
             }
 
-            onProgress("Инициализация адаптера...")
-            logCmd("ATZ", 1200L, "ATZ")
-            delay(400L)
-            logCmd("ATE0", 600L, "ATE0")
-            logCmd("ATL0", 600L, "ATL0")
-            logCmd("ATS1", 600L, "ATS1")
-            logCmd("ATH1", 600L, "ATH1")
-            logCmd("ATI", 600L, "ATI")
-            logCmd("STDI", 600L, "STDI")
-            logCmd("ATRV", 600L, "ATRV")
+            logCmd("ATST64", 600L, "ATST64")
+            logCmd("ATDP", 600L, "ATDP_INIT")
+            logCmd("ATDPN", 600L, "ATDPN_INIT")
+            logCmd("0122", 1200L, "0122_AUTO")
+            logCmd("0123", 1200L, "0123_AUTO")
+            logCmd("010A", 1200L, "010A_AUTO")
+            sendCommandInternal("ATSH7E1", 600L)
+            logCmd("221E1C", 1200L, "TCM_7E1_221E1C")
+            sendCommandInternal("ATSH7DF", 600L)
+
 
             val protocols = listOf(
                 "3" to "ISO 9141-2 (5 baud)",
