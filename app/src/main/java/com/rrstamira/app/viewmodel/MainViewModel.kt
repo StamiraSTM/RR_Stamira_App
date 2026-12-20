@@ -347,7 +347,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-
     fun startDemoMode() {
         pollingJob?.cancel()
         hasLiveFuelPressure = true
