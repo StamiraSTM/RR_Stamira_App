@@ -5,19 +5,18 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-// Насыщенная тёмная база с выразительным контрастом
-val BgDark = Color(0xFF070B0E)
-val CardDark = Color(0xFF101922)
-val CardDarkElevated = Color(0xFF182633)
-val BritishGreen = Color(0xFF0F8A5F)
-val EmeraldOk = Color(0xFF00E676)
-val ChampagneGold = Color(0xFFFFC400)
-val AmberWarn = Color(0xFFFF9100)
-val RedCrit = Color(0xFFFF1744)
-val CyanAccent = Color(0xFF00E5FF)
-val TextPrimary = Color(0xFFF7FAFC)
-val TextSecondary = Color(0xFFA8BDCE)
-val BorderSubtle = Color(0xFF2B4154)
+val BgDark = Color(0xFF0A1017)
+val CardDark = Color(0xFF162433)
+val CardDarkElevated = Color(0xFF21354B)
+val BritishGreen = Color(0xFF00A86B)
+val EmeraldOk = Color(0xFF00FF88)
+val ChampagneGold = Color(0xFFFFD000)
+val AmberWarn = Color(0xFFFF9E00)
+val RedCrit = Color(0xFFFF2A55)
+val CyanAccent = Color(0xFF00F0FF)
+val TextPrimary = Color(0xFFFFFFFF)
+val TextSecondary = Color(0xFFC2D6E8)
+val BorderSubtle = Color(0xFF3E6385)
 
 private val RRColorScheme = darkColorScheme(
     primary = ChampagneGold,
