@@ -3,7 +3,6 @@ package com.rrstamira.app
 import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -36,22 +35,14 @@ class MainActivity : ComponentActivity() {
     private val repoApi = "https://api.github.com/repos/StamiraSTM/RR_Stamira_App/releases/latest"
     private val repoReleasesPage = "https://github.com/StamiraSTM/RR_Stamira_App/releases"
 
+    @Suppress("DEPRECATION")
     private fun getInstalledVersionLabel(): String {
         return try {
-            val pInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                packageManager.getPackageInfo(
-                    packageName,
-                    PackageManager.PackageInfoFlags.of(0L)
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                packageManager.getPackageInfo(packageName, 0)
-            }
+            val pInfo = packageManager.getPackageInfo(packageName, 0)
             val versionName = pInfo.versionName ?: "unknown"
             val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 pInfo.longVersionCode
             } else {
-                @Suppress("DEPRECATION")
                 pInfo.versionCode.toLong()
             }
             "v$versionName (code $versionCode)"
