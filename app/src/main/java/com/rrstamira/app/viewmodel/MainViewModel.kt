@@ -44,6 +44,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
 
+    private val _sessionLogs = MutableStateFlow<List<String>>(emptyList())
+    val sessionLogs: StateFlow<List<String>> = _sessionLogs.asStateFlow()
+
     private var pollingJob: Job? = null
     private var demoJob: Job? = null
     private var demoScenarioMode: Int = 0
@@ -52,6 +55,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         alertManager.enabled = _uiState.value.voiceAlertsEnabled
         refreshPairedDevices()
+        appendLog("Инициализация RR_Stamira")
+    }
+
+    private fun appendLog(line: String) {
+        val ts = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault()).format(Date())
+        _sessionLogs.update { old -> (old + "[$ts] $line").takeLast(400) }
+    }
+
+    fun clearSessionLogs() {
+        _sessionLogs.value = emptyList()
     }
 
     fun refreshPairedDevices() {
@@ -91,6 +104,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun connectToDevice(address: String, name: String) {
         stopDemoMode()
         pollingJob?.cancel()
+        appendLog("Подключение к $name ($address)")
         _uiState.update {
             it.copy(
                 connectionState = ConnectionState.CONNECTING,
@@ -103,6 +117,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = btClient.connect(address)
             result.onSuccess { msg ->
                 prefs.edit().putString("last_bt_mac", address).apply()
+                appendLog("Подключено: $msg")
                 _uiState.update {
                     it.copy(
                         connectionState = ConnectionState.CONNECTED,
@@ -114,10 +129,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 readDtcCodes()
                 startLivePolling()
             }.onFailure { err ->
+                val errMsg = err.message ?: "нет ответа от адаптера"
+                appendLog("Ошибка подключения: $errMsg")
                 _uiState.update {
                     it.copy(
                         connectionState = ConnectionState.ERROR,
-                        statusMessage = "Ошибка: ${err.message ?: "нет ответа от адаптера"}"
+                        statusMessage = "Ошибка: $errMsg"
                     )
                 }
             }
@@ -127,6 +144,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun disconnect() {
         stopDemoMode()
         pollingJob?.cancel()
+        appendLog("Отключение от адаптера")
         viewModelScope.launch {
             btClient.disconnect()
             _uiState.update {
@@ -139,36 +157,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun startLivePolling() {
-        pollingJob?.cancel()
-        pollingJob = viewModelScope.launch {
-            var cycle = 0
-            var rpmMissStreak = 0
-
-            btClient.sendCommand("ATCAF1", 500)
-            btClient.sendCommand("ATSH7DF", 500)
-
-            while (isActive && btClient.isConnected) {
-                if (_uiState.value.isReconRunning || _uiState.value.isReadingDtc) {
-                    delay(300)
-                    continue
-                }
-
-                try {
-                    val prev = _uiState.value.snapshot
-
-                    val parsedRpm = ObdProtocol.parseRpm(btClient.sendCommand("010C", 400))
-                    val rpm = if (parsedRpm != null) {
-                        rpmMissStreak = 0
-                        parsedRpm
-                    } else {
-                        rpmMissStreak++
-                        if (rpmMissStreak >= 4) null else prev.rpm
-                    }
-
-                    val maf = ObdProtocol.parseMaf(btClient.sendCommand("0110", 400)) ?: prev.mafGramsSec
-                    val throttle = ObdProtocol.parsePercentPid(btClient.sendCommand("0111", 400), "11") ?: prev.throttlePosPct
-                    val load = ObdProtocol.parseEngineLoad(btClient.sendCommand("0104", 400)) ?: prev.engineLoadPct
     private fun startLivePolling() {
         pollingJob?.cancel()
         pollingJob = viewModelScope.launch {
@@ -196,6 +184,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (parsedRpm == null && parsedMaf == null) {
                         emptyStreak++
                         if (emptyStreak == 6) {
+                            appendLog("Серия пустых ответов (6) — мягкий сброс ATSP0/ATCAF1/ATSH7DF")
                             btClient.sendCommand("ATSP0", 600)
                             btClient.sendCommand("ATCAF1", 500)
                             btClient.sendCommand("ATSH7DF", 500)
@@ -272,7 +261,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                     applySnapshot(snap)
                     cycle++
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    appendLog("Ошибка цикла опроса: ${e.message ?: e.javaClass.simpleName}")
                     delay(500)
                 }
                 delay(180)
@@ -280,7 +270,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- ДЕМО-РЕЖИМ ---
     fun startDemoMode() {
         pollingJob?.cancel()
         viewModelScope.launch { btClient.disconnect() }
@@ -288,6 +277,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         demoScenarioMode = 0
         demoTick = 0
         alertManager.resetCooldowns()
+        appendLog("Запуск демо-режима")
 
         _uiState.update {
             it.copy(
@@ -585,6 +575,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val allowed = if (speakAlreadyDone) true else alertManager.triggerIfAllowed(key, spokenText, severity)
         if (!allowed) return
+        appendLog("ALERT [$severity]: $title — $message")
         val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
         val ev = AlertEvent(timeText = time, title = title, message = message, severity = severity)
         _uiState.update { state ->
@@ -599,11 +590,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.connectionState == ConnectionState.DEMO_MODE) return
         if (!btClient.isConnected) return
         viewModelScope.launch {
+            appendLog("Чтение DTC (03/07/0A)")
             _uiState.update { it.copy(isReadingDtc = true) }
             val confirmed = ObdProtocol.parseDtcResponse(btClient.sendCommand("03", 1500), "43", "Подтверждённая")
             val pending = ObdProtocol.parseDtcResponse(btClient.sendCommand("07", 1500), "47", "Ожидающая")
             val permanent = ObdProtocol.parseDtcResponse(btClient.sendCommand("0A", 1500), "4A", "Постоянная")
             val merged = (confirmed + pending + permanent).distinctBy { it.code }
+            appendLog("Найдено DTC: ${merged.size}")
             _uiState.update { state ->
                 val health = HealthCheckEngine.evaluateHealth(state.snapshot, merged)
                 state.copy(dtcList = merged, isReadingDtc = false, healthReport = health)
@@ -618,6 +611,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (!btClient.isConnected) return
         viewModelScope.launch {
+            appendLog("Сброс DTC (Mode 04)")
             _uiState.update { it.copy(isReadingDtc = true) }
             btClient.sendCommand("04", 2000)
             delay(500)
@@ -642,10 +636,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!btClient.isConnected) return
 
         viewModelScope.launch {
+            appendLog("Запуск разведки блоков L322 (v3)")
             _uiState.update { it.copy(isReconRunning = true, reconProgressText = "Запуск разведки блоков...", reconReportText = "") }
             val report = btClient.runL322Recon { progress ->
                 _uiState.update { it.copy(reconProgressText = progress) }
             }
+            appendLog("Разведка блоков завершена")
             _uiState.update {
                 it.copy(
                     isReconRunning = false,
