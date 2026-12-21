@@ -12,6 +12,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.rrstamira.app.model.ConnectionState
 import com.rrstamira.app.ui.screens.MainScreen
 import com.rrstamira.app.ui.theme.RRStamiraTheme
 import com.rrstamira.app.viewmodel.MainViewModel
@@ -44,6 +45,19 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(Unit) {
                 requestBtPermissions()
+            }
+
+            LaunchedEffect(uiState.savedDeviceAddress, uiState.pairedDevices) {
+                val savedMac = uiState.savedDeviceAddress
+                if (
+                    savedMac != null &&
+                    uiState.connectionState == ConnectionState.DISCONNECTED
+                ) {
+                    val device = uiState.pairedDevices.firstOrNull { it.address == savedMac }
+                    if (device != null) {
+                        vm.connectToDevice(device.address, device.name)
+                    }
+                }
             }
 
             LaunchedEffect(uiState.keepScreenOn) {
