@@ -3,6 +3,7 @@ package com.rrstamira.app
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -35,8 +36,34 @@ class MainActivity : ComponentActivity() {
     private val repoApi = "https://api.github.com/repos/StamiraSTM/RR_Stamira_App/releases/latest"
     private val repoReleasesPage = "https://github.com/StamiraSTM/RR_Stamira_App/releases"
 
+    private fun getInstalledVersionLabel(): String {
+        return try {
+            val pInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.PackageInfoFlags.of(0L)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
+            val versionName = pInfo.versionName ?: "unknown"
+            val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                pInfo.versionCode.toLong()
+            }
+            "v$versionName (code $versionCode)"
+        } catch (_: Exception) {
+            "v?"
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        val installedVersion = getInstalledVersionLabel()
 
         setContent {
             val vm: MainViewModel = viewModel()
@@ -50,7 +77,7 @@ class MainActivity : ComponentActivity() {
                 mutableStateOf(prefs.getBoolean("auto_start_bt", true))
             }
             var updateStatusText by remember {
-                mutableStateOf("Готово к проверке релиза на GitHub")
+                mutableStateOf("Установлено: $installedVersion · Готово к проверке релиза на GitHub")
             }
             val scope = rememberCoroutineScope()
 
@@ -119,14 +146,14 @@ class MainActivity : ComponentActivity() {
                         prefs.edit().putBoolean("auto_start_bt", enabled).apply()
                     },
                     onCheckUpdates = {
-                        updateStatusText = "Проверка GitHub Releases..."
+                        updateStatusText = "Установлено: $installedVersion · Проверка GitHub Releases..."
                         scope.launch {
                             val result = checkLatestRelease()
                             result.onSuccess { (tag, url) ->
-                                updateStatusText = "Найден релиз $tag — открываю..."
+                                updateStatusText = "Установлено: $installedVersion · Найден релиз $tag"
                                 openUrl(url)
                             }.onFailure { err ->
-                                updateStatusText = "Ошибка: ${err.message ?: "нет связи"} (открываю страницу релизов)"
+                                updateStatusText = "Установлено: $installedVersion · Ошибка: ${err.message ?: "нет связи"}"
                                 openUrl(repoReleasesPage)
                             }
                         }
