@@ -101,6 +101,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(activeBanner = null) }
     }
 
+    private fun sanitizeStatusMessage(raw: String): String {
+        val cleaned = raw
+            .replace("STOPPED", "ожидание шины")
+            .replace("— включите зажигание", "— проверка CAN")
+        return cleaned.ifBlank { "CAN активна" }
+    }
+
     fun connectToDevice(address: String, name: String) {
         stopDemoMode()
         pollingJob?.cancel()
@@ -116,17 +123,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val result = btClient.connect(address)
             result.onSuccess { msg ->
+                val safeMsg = sanitizeStatusMessage(msg)
                 prefs.edit().putString("last_bt_mac", address).apply()
-                appendLog("Подключено: $msg")
+                appendLog("Подключено: $safeMsg")
                 _uiState.update {
                     it.copy(
                         connectionState = ConnectionState.CONNECTED,
-                        statusMessage = msg,
+                        statusMessage = safeMsg,
                         savedDeviceAddress = address,
                         connectedDeviceName = name
                     )
                 }
                 readDtcCodes()
+                delay(400)
                 startLivePolling()
             }.onFailure { err ->
                 val errMsg = err.message ?: "нет ответа от адаптера"
@@ -155,6 +164,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+    }
+
+    private suspend fun resetAdapterAfterRecon() {
+        appendLog("Сброс адаптера после разведки (ATD + ATAR + ATSP0)")
+        btClient.sendCommand("ATD", 600)
+        delay(250)
+        btClient.sendCommand("ATZ", 900)
+        delay(700)
+        btClient.sendCommand("ATE0", 500)
+        btClient.sendCommand("ATL0", 500)
+        btClient.sendCommand("ATS0", 500)
+        btClient.sendCommand("ATAR", 600)
+        btClient.sendCommand("ATSP0", 900)
+        btClient.sendCommand("ATCAF1", 600)
+        btClient.sendCommand("ATSH7DF", 600)
+        btClient.sendCommand("ATST64", 600)
+        val proto = btClient.sendCommand("ATDP", 600)
+        appendLog("После сброса ATDP='$proto'")
     }
 
     private fun startLivePolling() {
@@ -191,6 +218,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         appendLog("@$activeHeader 010C='$rawRpm' -> $parsedRpm | 0110='$rawMaf' -> $parsedMaf")
                     }
 
+                    val isBusNoise = rawRpm.contains("NO DATA", true) ||
+                        rawRpm.contains("STOPPED", true) ||
+                        rawRpm.contains("ERROR", true)
+
                     if (parsedRpm == null && parsedMaf == null) {
                         emptyStreak++
                         if (emptyStreak == 5) {
@@ -202,16 +233,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             val check0100 = btClient.sendCommand("0100", 1000)
                             appendLog("CHECK 0100@$activeHeader='$check0100'")
                         } else if (emptyStreak == 12) {
-                            appendLog("Пробую ATSP6 + ATSH7E0")
-                            activeHeader = "7E0"
-                            btClient.sendCommand("ATSP6", 800)
-                            btClient.sendCommand("ATSH7E0", 700)
+                            appendLog("Восстановление автопротокола ATSP0 + ATSH7DF")
+                            activeHeader = "7DF"
+                            btClient.sendCommand("ATAR", 600)
+                            btClient.sendCommand("ATSP0", 900)
+                            btClient.sendCommand("ATCAF1", 600)
+                            btClient.sendCommand("ATSH7DF", 700)
                         }
                     } else {
                         emptyStreak = 0
                     }
 
-                    val rpm = parsedRpm ?: if (emptyStreak >= 18) null else prev.rpm
+                    // Не обнуляем RPM в null при временной потере кадра, пока держится связь
+                    val rpm = parsedRpm ?: prev.rpm
                     val maf = parsedMaf ?: prev.mafGramsSec
                     val throttle = ObdProtocol.parsePercentPid(btClient.sendCommand("0111", 850), "11") ?: prev.throttlePosPct
                     val load = ObdProtocol.parseEngineLoad(btClient.sendCommand("0104", 850)) ?: prev.engineLoadPct
@@ -222,14 +256,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     var mapKpa = prev.manifoldPressureKpa
                     var timing = prev.timingAdvanceDeg
                     var speed = prev.speedKmh
+                    var frpBar = prev.fuelRailPressureBar
 
                     if (cycle % 3 == 0) {
                         ect = ObdProtocol.parseCoolantTemp(btClient.sendCommand("0105", 850)) ?: ect
                         iat = ObdProtocol.parseIntakeAirTemp(btClient.sendCommand("010F", 850)) ?: iat
-                        batV = ObdProtocol.parseVoltageAtRv(btClient.sendCommand("ATRV", 700)) ?: batV
+                        val rv = ObdProtocol.parseVoltageAtRv(btClient.sendCommand("ATRV", 700))
+                        if (rv != null && rv >= 11.2) {
+                            batV = rv
+                        }
                         mapKpa = ObdProtocol.parseMapKpa(btClient.sendCommand("010B", 850)) ?: mapKpa
                         timing = ObdProtocol.parseTimingAdvance(btClient.sendCommand("010E", 850)) ?: timing
                         speed = ObdProtocol.parseSpeed(btClient.sendCommand("010D", 850)) ?: speed
+                        val rawFrp = btClient.sendCommand("010A", 850)
+                        if (rawFrp.startsWith("410A", true) && rawFrp.length >= 6) {
+                            val kpa = rawFrp.substring(4, 6).toIntOrNull(16)?.times(3)
+                            if (kpa != null) frpBar = kpa / 100.0
+                        }
                     }
 
                     var st1 = prev.stftBank1Pct
@@ -248,36 +291,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         amb = ObdProtocol.parseAmbientTemp(btClient.sendCommand("0146", 900)) ?: amb
                     }
 
-                    val snap = TelemetrySnapshot(
-                        timestampMs = System.currentTimeMillis(),
-                        coolantTempC = ect,
-                        intakeAirTempC = iat,
-                        oilTempC = prev.oilTempC,
-                        ambientTempC = amb,
-                        rpm = rpm,
-                        speedKmh = speed,
-                        engineLoadPct = load,
-                        mafGramsSec = maf,
-                        manifoldPressureKpa = mapKpa,
-                        fuelRailPressureBar = prev.fuelRailPressureBar,
-                        stftBank1Pct = st1,
-                        ltftBank1Pct = lt1,
-                        stftBank2Pct = st2,
-                        ltftBank2Pct = lt2,
-                        timingAdvanceDeg = timing,
-                        throttlePosPct = throttle,
-                        atfTempC = prev.atfTempC,
-                        batteryVoltageV = batV,
-                        ecuVoltageV = ecuV,
-                        o2Bank1Sensor1V = prev.o2Bank1Sensor1V,
-                        o2Bank1Sensor2V = prev.o2Bank1Sensor2V,
-                        o2Bank2Sensor1V = prev.o2Bank2Sensor1V,
-                        o2Bank2Sensor2V = prev.o2Bank2Sensor2V,
-                        pedalChannelDPct = prev.pedalChannelDPct,
-                        pedalChannelEPct = prev.pedalChannelEPct
-                    )
-
-                    applySnapshot(snap)
+                    if (!isBusNoise || parsedRpm != null || parsedMaf != null) {
+                        val snap = TelemetrySnapshot(
+                            timestampMs = System.currentTimeMillis(),
+                            coolantTempC = ect,
+                            intakeAirTempC = iat,
+                            oilTempC = prev.oilTempC,
+                            ambientTempC = amb,
+                            rpm = rpm,
+                            speedKmh = speed,
+                            engineLoadPct = load,
+                            mafGramsSec = maf,
+                            manifoldPressureKpa = mapKpa,
+                            fuelRailPressureBar = frpBar,
+                            stftBank1Pct = st1,
+                            ltftBank1Pct = lt1,
+                            stftBank2Pct = st2,
+                            ltftBank2Pct = lt2,
+                            timingAdvanceDeg = timing,
+                            throttlePosPct = throttle,
+                            atfTempC = prev.atfTempC,
+                            batteryVoltageV = batV,
+                            ecuVoltageV = ecuV,
+                            o2Bank1Sensor1V = prev.o2Bank1Sensor1V,
+                            o2Bank1Sensor2V = prev.o2Bank1Sensor2V,
+                            o2Bank2Sensor1V = prev.o2Bank2Sensor1V,
+                            o2Bank2Sensor2V = prev.o2Bank2Sensor2V,
+                            pedalChannelDPct = prev.pedalChannelDPct,
+                            pedalChannelEPct = prev.pedalChannelEPct
+                        )
+                        applySnapshot(snap)
+                    }
                     cycle++
                 } catch (e: Exception) {
                     appendLog("Ошибка цикла опроса: ${e.message ?: e.javaClass.simpleName}")
@@ -653,19 +697,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (!btClient.isConnected) return
 
+        pollingJob?.cancel()
+        pollingJob = null
+
         viewModelScope.launch {
             appendLog("Запуск разведки блоков L322 (v3)")
-            _uiState.update { it.copy(isReconRunning = true, reconProgressText = "Запуск разведки блоков...", reconReportText = "") }
-            val report = btClient.runL322Recon { progress ->
-                _uiState.update { it.copy(reconProgressText = progress) }
-            }
-            appendLog("Разведка блоков завершена")
             _uiState.update {
                 it.copy(
-                    isReconRunning = false,
-                    reconProgressText = "Разведка завершена! Нажмите «Поделиться отчётом».",
-                    reconReportText = report
+                    isReconRunning = true,
+                    reconProgressText = "Запуск разведки блоков...",
+                    reconReportText = ""
                 )
+            }
+            try {
+                val report = btClient.runL322Recon { progress ->
+                    _uiState.update { it.copy(reconProgressText = progress) }
+                }
+                appendLog("Разведка блоков завершена")
+                _uiState.update {
+                    it.copy(
+                        isReconRunning = false,
+                        reconProgressText = "Разведка завершена! Нажмите «Поделиться отчётом».",
+                        reconReportText = report
+                    )
+                }
+            } finally {
+                if (btClient.isConnected) {
+                    resetAdapterAfterRecon()
+                    startLivePolling()
+                }
             }
         }
     }
