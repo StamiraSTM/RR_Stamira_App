@@ -14,13 +14,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
@@ -28,15 +31,19 @@ import androidx.compose.material.icons.filled.BluetoothDisabled
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ElectricBolt
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -57,6 +64,8 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -74,7 +83,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,6 +109,7 @@ import com.rrstamira.app.ui.theme.BritishGreen
 import com.rrstamira.app.ui.theme.CardDark
 import com.rrstamira.app.ui.theme.CardDarkElevated
 import com.rrstamira.app.ui.theme.ChampagneGold
+import com.rrstamira.app.ui.theme.CyanAccent
 import com.rrstamira.app.ui.theme.EmeraldOk
 import com.rrstamira.app.ui.theme.RedCrit
 import com.rrstamira.app.ui.theme.TextPrimary
@@ -120,10 +132,18 @@ fun MainScreen(
     onDismissBanner: () -> Unit,
     onReadDtc: () -> Unit,
     onClearDtc: () -> Unit,
-    onRunRecon: () -> Unit
+    onRunRecon: () -> Unit,
+    autoStartOnBt: Boolean = true,
+    onToggleAutoStartBt: (Boolean) -> Unit = {},
+    onCheckUpdates: () -> Unit = {},
+    updateStatusText: String = "Готово к проверке релиза на GitHub",
+    sessionLogs: List<String> = emptyList(),
+    onClearSessionLogs: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var showBtDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var showLogsDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = BgDark,
@@ -138,7 +158,7 @@ fun MainScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = VehicleProfile.APP_TITLE,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.ExtraBold,
                                 fontSize = 19.sp,
                                 color = ChampagneGold
                             )
@@ -146,12 +166,13 @@ fun MainScreen(
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
                                 color = CardDarkElevated,
-                                border = BorderStroke(1.dp, BorderSubtle)
+                                border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.5f))
                             ) {
                                 Text(
                                     text = "L322 4.2 SC",
                                     fontSize = 10.sp,
-                                    color = TextSecondary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = CyanAccent,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
@@ -165,6 +186,13 @@ fun MainScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showLogsDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Filled.Description,
+                            contentDescription = "Логи сессии",
+                            tint = CyanAccent
+                        )
+                    }
                     IconButton(onClick = onToggleKeepScreenOn) {
                         Icon(
                             imageVector = Icons.Filled.Visibility,
@@ -177,6 +205,13 @@ fun MainScreen(
                             imageVector = if (uiState.voiceAlertsEnabled) Icons.Filled.VolumeUp else Icons.Filled.VolumeOff,
                             contentDescription = "Оповещения",
                             tint = if (uiState.voiceAlertsEnabled) EmeraldOk else TextSecondary
+                        )
+                    }
+                    IconButton(onClick = { showSettingsDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Filled.Settings,
+                            contentDescription = "Настройки и обновления",
+                            tint = ChampagneGold
                         )
                     }
                     IconButton(
@@ -194,12 +229,10 @@ fun MainScreen(
                             ConnectionState.DISCONNECTED -> TextSecondary
                         }
                         Icon(
-                            imageVector = if (uiState.connectionState == ConnectionState.CONNECTED) {
-                                Icons.Filled.BluetoothConnected
-                            } else if (uiState.connectionState == ConnectionState.DISCONNECTED) {
-                                Icons.Filled.BluetoothDisabled
-                            } else {
-                                Icons.Filled.Bluetooth
+                            imageVector = when (uiState.connectionState) {
+                                ConnectionState.CONNECTED -> Icons.Filled.BluetoothConnected
+                                ConnectionState.DISCONNECTED -> Icons.Filled.BluetoothDisabled
+                                else -> Icons.Filled.Bluetooth
                             },
                             contentDescription = "Подключение",
                             tint = btColor
@@ -239,7 +272,6 @@ fun MainScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            // Строка состояния связи
             ConnectionBar(
                 uiState = uiState,
                 onClick = {
@@ -249,19 +281,21 @@ fun MainScreen(
                 }
             )
 
-            // Всплывающий баннер тревоги
             uiState.activeBanner?.let { banner ->
                 AlertBannerCard(banner = banner, onDismiss = onDismissBanner)
             }
 
-            // Контент выбранной вкладки
             Box(modifier = Modifier.weight(1f)) {
                 when (selectedTab) {
-                    0 -> DashboardTab(uiState = uiState, onOpenConnect = {
-                        onRequestBtPermissions()
-                        onRefreshDevices()
-                        showBtDialog = true
-                    }, onStartDemo = onStartDemo)
+                    0 -> DashboardTab(
+                        uiState = uiState,
+                        onOpenConnect = {
+                            onRequestBtPermissions()
+                            onRefreshDevices()
+                            showBtDialog = true
+                        },
+                        onStartDemo = onStartDemo
+                    )
                     1 -> VoltageSensorsTab(uiState = uiState)
                     2 -> HealthCheckTab(
                         uiState = uiState,
@@ -272,7 +306,8 @@ fun MainScreen(
                         uiState = uiState,
                         onReadDtc = onReadDtc,
                         onClearDtc = onClearDtc,
-                        onRunRecon = onRunRecon
+                        onRunRecon = onRunRecon,
+                        onOpenLogs = { showLogsDialog = true }
                     )
                 }
             }
@@ -298,6 +333,278 @@ fun MainScreen(
             }
         )
     }
+
+    if (showSettingsDialog) {
+        SettingsAndUpdateDialog(
+            uiState = uiState,
+            autoStartOnBt = autoStartOnBt,
+            updateStatusText = updateStatusText,
+            onToggleAutoStartBt = onToggleAutoStartBt,
+            onToggleKeepScreenOn = onToggleKeepScreenOn,
+            onToggleVoice = onToggleVoice,
+            onCheckUpdates = onCheckUpdates,
+            onOpenLogs = {
+                showSettingsDialog = false
+                showLogsDialog = true
+            },
+            onDismiss = { showSettingsDialog = false }
+        )
+    }
+
+    if (showLogsDialog) {
+        SessionLogsDialog(
+            uiState = uiState,
+            sessionLogs = sessionLogs,
+            onClearLogs = onClearSessionLogs,
+            onDismiss = { showLogsDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun SettingsAndUpdateDialog(
+    uiState: AppUiState,
+    autoStartOnBt: Boolean,
+    updateStatusText: String,
+    onToggleAutoStartBt: (Boolean) -> Unit,
+    onToggleKeepScreenOn: () -> Unit,
+    onToggleVoice: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onOpenLogs: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CardDarkElevated,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Settings, null, tint = ChampagneGold)
+                Spacer(Modifier.width(8.dp))
+                Text("Настройки и обновления", color = ChampagneGold, fontWeight = FontWeight.Bold)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = CardDark,
+                    border = BorderStroke(1.dp, BorderSubtle)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Автостарт по Bluetooth", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text("Открывать RR_Stamira при подключении vLinker MC", color = TextSecondary, fontSize = 11.sp)
+                            }
+                            Switch(
+                                checked = autoStartOnBt,
+                                onCheckedChange = onToggleAutoStartBt,
+                                colors = SwitchDefaults.colors(checkedThumbColor = BgDark, checkedTrackColor = EmeraldOk)
+                            )
+                        }
+                        HorizontalDivider(color = BorderSubtle)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Не гасить экран", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text("Держать панель телеметрии активной в поездке", color = TextSecondary, fontSize = 11.sp)
+                            }
+                            Switch(
+                                checked = uiState.keepScreenOn,
+                                onCheckedChange = { onToggleKeepScreenOn() },
+                                colors = SwitchDefaults.colors(checkedThumbColor = BgDark, checkedTrackColor = ChampagneGold)
+                            )
+                        }
+                        HorizontalDivider(color = BorderSubtle)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Голосовые тревоги", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text("Озвучка перегрева, просадки АКБ и ошибок", color = TextSecondary, fontSize = 11.sp)
+                            }
+                            Switch(
+                                checked = uiState.voiceAlertsEnabled,
+                                onCheckedChange = { onToggleVoice() },
+                                colors = SwitchDefaults.colors(checkedThumbColor = BgDark, checkedTrackColor = CyanAccent)
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = CardDark,
+                    border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.55f))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.SystemUpdate, null, tint = ChampagneGold, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Обновление APK без удаления", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        }
+                        Text(
+                            "Установка нового APK поверх текущей версии с тем же ключом подписи сохраняет настройки и MAC-адрес адаптера.",
+                            color = TextSecondary,
+                            fontSize = 11.sp
+                        )
+                        Text(updateStatusText, color = CyanAccent, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                        Button(
+                            onClick = onCheckUpdates,
+                            colors = ButtonDefaults.buttonColors(containerColor = ChampagneGold, contentColor = BgDark),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Проверить релиз на GitHub", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onOpenLogs,
+                    border = BorderStroke(1.dp, CyanAccent),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Filled.Description, null, tint = CyanAccent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Открыть экран логов сессии", color = CyanAccent)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Закрыть", color = ChampagneGold, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun SessionLogsDialog(
+    uiState: AppUiState,
+    sessionLogs: List<String>,
+    onClearLogs: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var logMode by remember { mutableIntStateOf(0) }
+
+    val textToShow = when (logMode) {
+        0 -> {
+            val base = buildList {
+                add("Связь: ${uiState.connectionState.labelRu} | ${uiState.statusMessage}")
+                if (uiState.reconReportText.isNotBlank()) add(uiState.reconReportText)
+                addAll(sessionLogs)
+            }
+            if (base.size <= 1 && sessionLogs.isEmpty()) {
+                "Логов сессии пока нет. Подключите vLinker MC или запустите разведку блоков."
+            } else {
+                base.joinToString("\n")
+            }
+        }
+        1 -> {
+            if (uiState.dtcList.isEmpty()) "Кодов DTC в памяти нет."
+            else uiState.dtcList.joinToString("\n") { "${it.code} [${it.categoryRu}] — ${it.titleRu}" }
+        }
+        else -> {
+            if (uiState.alertLog.isEmpty()) "Тревожных событий за поездку не было."
+            else uiState.alertLog.joinToString("\n") { "[${it.timeText}] ${it.title}: ${it.message}" }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CardDarkElevated,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Description, null, tint = CyanAccent)
+                Spacer(Modifier.width(8.dp))
+                Text("Логи сессии и ошибок", color = TextPrimary, fontWeight = FontWeight.Bold)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0 to "Сессия", 1 to "DTC", 2 to "Алерты").forEach { (idx, title) ->
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { logMode = idx },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (logMode == idx) ChampagneGold.copy(alpha = 0.22f) else CardDark,
+                            border = BorderStroke(1.dp, if (logMode == idx) ChampagneGold else BorderSubtle)
+                        ) {
+                            Text(
+                                text = title,
+                                color = if (logMode == idx) ChampagneGold else TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(vertical = 6.dp),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 200.dp, max = 360.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = BgDark,
+                    border = BorderStroke(1.dp, BorderSubtle)
+                ) {
+                    Text(
+                        text = textToShow,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = TextPrimary,
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(10.dp)
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { clipboard.setText(AnnotatedString(textToShow)) },
+                        border = BorderStroke(1.dp, CyanAccent),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.ContentCopy, null, tint = CyanAccent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Копировать", color = CyanAccent, fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "RR_Stamira Логи сессии")
+                                putExtra(Intent.EXTRA_TEXT, textToShow)
+                            }
+                            context.startActivity(Intent.createChooser(intent, "Отправить логи"))
+                        },
+                        border = BorderStroke(1.dp, EmeraldOk),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.Share, null, tint = EmeraldOk, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Экспорт", color = EmeraldOk, fontSize = 12.sp)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onClearLogs) {
+                Text("Очистить", color = AmberWarn)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Закрыть", color = TextSecondary)
+            }
+        }
+    )
 }
 
 @Composable
@@ -316,7 +623,7 @@ private fun ConnectionBar(uiState: AppUiState, onClick: () -> Unit) {
             .clickable { onClick() },
         shape = RoundedCornerShape(10.dp),
         color = CardDark,
-        border = BorderStroke(1.dp, BorderSubtle)
+        border = BorderStroke(1.dp, dotColor.copy(alpha = 0.55f))
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -347,7 +654,7 @@ private fun ConnectionBar(uiState: AppUiState, onClick: () -> Unit) {
             Text(
                 text = "Выбрать",
                 fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.Bold,
                 color = ChampagneGold
             )
         }
@@ -356,7 +663,7 @@ private fun ConnectionBar(uiState: AppUiState, onClick: () -> Unit) {
 
 @Composable
 private fun AlertBannerCard(banner: AlertEvent, onDismiss: () -> Unit) {
-    val bg = if (banner.severity == AlertSeverity.CRITICAL) Color(0xFF451212) else Color(0xFF3E2A0D)
+    val bg = if (banner.severity == AlertSeverity.CRITICAL) Color(0xFF4B0C18) else Color(0xFF452700)
     val border = if (banner.severity == AlertSeverity.CRITICAL) RedCrit else AmberWarn
     Surface(
         modifier = Modifier
@@ -379,7 +686,7 @@ private fun AlertBannerCard(banner: AlertEvent, onDismiss: () -> Unit) {
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(banner.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                Text(banner.message, color = Color(0xFFEAEAEA), fontSize = 12.sp)
+                Text(banner.message, color = Color(0xFFF3F6F8), fontSize = 12.sp)
             }
             TextButton(onClick = onDismiss) {
                 Text("ОК", color = ChampagneGold, fontWeight = FontWeight.Bold)
@@ -388,9 +695,6 @@ private fun AlertBannerCard(banner: AlertEvent, onDismiss: () -> Unit) {
     }
 }
 
-// =========================================================================
-// ВКЛАДКА 1: ГЛАВНЫЙ ДАШБОРД (ЖИЗНЕННО ВАЖНЫЕ ПАРАМЕТРЫ L322 4.2 SC)
-// =========================================================================
 @Composable
 private fun DashboardTab(
     uiState: AppUiState,
@@ -407,7 +711,7 @@ private fun DashboardTab(
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = CardDarkElevated),
-                    border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.5f)),
+                    border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.7f)),
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
@@ -449,13 +753,12 @@ private fun DashboardTab(
             }
         }
 
-        // Быстрая сводка самоконтроля
         item {
             val hr = uiState.healthReport
             val color = healthColor(hr.overallStatus)
             Card(
                 colors = CardDefaults.cardColors(containerColor = CardDark),
-                border = BorderStroke(1.dp, color.copy(alpha = 0.55f)),
+                border = BorderStroke(1.2.dp, color.copy(alpha = 0.75f)),
                 shape = RoundedCornerShape(14.dp)
             ) {
                 Row(
@@ -468,13 +771,13 @@ private fun DashboardTab(
                         modifier = Modifier
                             .size(46.dp)
                             .clip(CircleShape)
-                            .background(color.copy(alpha = 0.16f)),
+                            .background(color.copy(alpha = 0.2f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = if (hr.overallStatus == HealthStatus.PENDING) "—" else "${hr.scorePercent}%",
                             color = color,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.ExtraBold,
                             fontSize = 15.sp
                         )
                     }
@@ -487,10 +790,7 @@ private fun DashboardTab(
             }
         }
 
-        // Раздел 1: Температуры (ОЖ, Впуск/Компрессор, АКПП ZF, Масло)
-        item {
-            SectionHeader("ТЕМПЕРАТУРЫ ЖИДКОСТЕЙ И АГРЕГАТОВ")
-        }
+        item { SectionHeader("ТЕМПЕРАТУРЫ ЖИДКОСТЕЙ И АГРЕГАТОВ") }
 
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -538,10 +838,7 @@ private fun DashboardTab(
             }
         }
 
-        // Раздел 2: Топливо, Наддув и Двигатель
-        item {
-            SectionHeader("ТОПЛИВНАЯ СИСТЕМА, ВОЗДУХ И ДВИГАТЕЛЬ V8")
-        }
+        item { SectionHeader("ТОПЛИВНАЯ СИСТЕМА, ВОЗДУХ И ДВИГАТЕЛЬ V8") }
 
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -589,7 +886,6 @@ private fun DashboardTab(
             }
         }
 
-        // Компактная строка второстепенных параметров
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = CardDark),
@@ -630,7 +926,7 @@ private fun MetricTile(
     Card(
         modifier = modifier,
         colors = CardDefaults.cardColors(containerColor = CardDark),
-        border = BorderStroke(1.dp, if (status == ParamStatus.OK || status == ParamStatus.NO_DATA) BorderSubtle else accent),
+        border = BorderStroke(1.2.dp, if (status == ParamStatus.OK || status == ParamStatus.NO_DATA) BorderSubtle else accent),
         shape = RoundedCornerShape(14.dp)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -640,7 +936,7 @@ private fun MetricTile(
                 Text(
                     text = value,
                     fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.ExtraBold,
                     color = if (status == ParamStatus.NO_DATA) TextSecondary else accent
                 )
                 Spacer(Modifier.width(4.dp))
@@ -676,13 +972,10 @@ private fun Sparkline(data: List<Float>, color: Color, modifier: Modifier = Modi
             val y = size.height - ((v - minVal) / range) * (size.height * 0.85f) - size.height * 0.07f
             if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
-        drawPath(path = path, color = color, style = Stroke(width = 3.5f, cap = StrokeCap.Round))
+        drawPath(path = path, color = color, style = Stroke(width = 4f, cap = StrokeCap.Round))
     }
 }
 
-// =========================================================================
-// ВКЛАДКА 2: КОНТРОЛЬ ДАТЧИКОВ ПО ВОЛЬТАЖУ И ДЕГРАДАЦИИ
-// =========================================================================
 @Composable
 private fun VoltageSensorsTab(uiState: AppUiState) {
     LazyColumn(
@@ -692,7 +985,7 @@ private fun VoltageSensorsTab(uiState: AppUiState) {
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = CardDarkElevated),
-                border = BorderStroke(1.dp, BorderSubtle),
+                border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.5f)),
                 shape = RoundedCornerShape(14.dp)
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
@@ -734,7 +1027,7 @@ private fun VoltageCardView(card: VoltageSensorCard) {
     val accent = paramColor(card.status)
     Card(
         colors = CardDefaults.cardColors(containerColor = CardDark),
-        border = BorderStroke(1.dp, if (card.status == ParamStatus.OK || card.status == ParamStatus.NO_DATA) BorderSubtle else accent),
+        border = BorderStroke(1.2.dp, if (card.status == ParamStatus.OK || card.status == ParamStatus.NO_DATA) BorderSubtle else accent),
         shape = RoundedCornerShape(14.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -746,7 +1039,7 @@ private fun VoltageCardView(card: VoltageSensorCard) {
                 Spacer(Modifier.width(8.dp))
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = accent.copy(alpha = 0.16f)
+                    color = accent.copy(alpha = 0.2f)
                 ) {
                     Text(
                         text = card.status.labelRu,
@@ -788,9 +1081,6 @@ private fun VoltageCardView(card: VoltageSensorCard) {
     }
 }
 
-// =========================================================================
-// ВКЛАДКА 3: АВТОМАТИЧЕСКИЙ САМОКОНТРОЛЬ И ЖУРНАЛ ОПОВЕЩЕНИЙ
-// =========================================================================
 @Composable
 private fun HealthCheckTab(
     uiState: AppUiState,
@@ -805,7 +1095,7 @@ private fun HealthCheckTab(
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = CardDarkElevated),
-                border = BorderStroke(1.dp, healthColor(hr.overallStatus)),
+                border = BorderStroke(1.2.dp, healthColor(hr.overallStatus)),
                 shape = RoundedCornerShape(14.dp)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -819,7 +1109,7 @@ private fun HealthCheckTab(
                         Text(
                             text = if (hr.overallStatus == HealthStatus.PENDING) "—" else "${hr.scorePercent} / 100",
                             color = healthColor(hr.overallStatus),
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.ExtraBold,
                             fontSize = 20.sp
                         )
                     }
@@ -840,21 +1130,15 @@ private fun HealthCheckTab(
             }
         }
 
-        // В демо-режиме даём кнопки проверки тревожных сценариев
         if (uiState.connectionState == ConnectionState.DEMO_MODE) {
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = CardDark),
-                    border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.5f)),
+                    border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.6f)),
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            "Сценарии проверки (Демо-режим)",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            color = ChampagneGold
-                        )
+                        Text("Сценарии проверки (Демо-режим)", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = ChampagneGold)
                         Text("Текущий: ${uiState.demoFaultScenario}", fontSize = 12.sp, color = TextSecondary)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { onSetDemoScenario(0) }, modifier = Modifier.weight(1f)) {
@@ -905,7 +1189,7 @@ private fun HealthCheckTab(
                 val c = if (ev.severity == AlertSeverity.CRITICAL) RedCrit else AmberWarn
                 Card(
                     colors = CardDefaults.cardColors(containerColor = CardDark),
-                    border = BorderStroke(1.dp, c.copy(alpha = 0.6f)),
+                    border = BorderStroke(1.dp, c.copy(alpha = 0.7f)),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
@@ -956,15 +1240,13 @@ private fun HealthItemRow(item: HealthCheckItem) {
     }
 }
 
-// =========================================================================
-// ВКЛАДКА 4: ОШИБКИ (DTC) И РАЗВЕДКА БЛОКОВ L322
-// =========================================================================
 @Composable
 private fun DtcAndReconTab(
     uiState: AppUiState,
     onReadDtc: () -> Unit,
     onClearDtc: () -> Unit,
-    onRunRecon: () -> Unit
+    onRunRecon: () -> Unit,
+    onOpenLogs: () -> Unit
 ) {
     val context = LocalContext.current
     var showClearConfirm by remember { mutableStateOf(false) }
@@ -1004,7 +1286,7 @@ private fun DtcAndReconTab(
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = CardDark),
-                    border = BorderStroke(1.dp, EmeraldOk.copy(alpha = 0.4f)),
+                    border = BorderStroke(1.dp, EmeraldOk.copy(alpha = 0.55f)),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1025,7 +1307,7 @@ private fun DtcAndReconTab(
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = CardDarkElevated),
-                border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.5f)),
+                border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.6f)),
                 shape = RoundedCornerShape(14.dp)
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1035,14 +1317,14 @@ private fun DtcAndReconTab(
                         Text("Автоподбор заводских адресов HS-CAN / MS-CAN", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
                     }
                     Text(
-                        "Нажмите эту кнопку на заведённой машине после получения vLinker MC. Приложение безопасно опросит двигатель, АКПП ZF 6HP26, пневмоподвеску и кузовные блоки и соберёт отчёт, по которому мы откроем максимум заводских датчиков именно вашей прошивки.",
+                        "Нажмите эту кнопку на заведённой машине после получения vLinker MC. Приложение безопасно опросит двигатель, АКПП ZF 6HP26, пневмоподвеску и кузовные блоки и соберёт отчёт.",
                         fontSize = 12.sp,
                         color = TextSecondary
                     )
                     Button(
                         onClick = onRunRecon,
                         enabled = !uiState.isReconRunning,
-                        colors = ButtonDefaults.buttonColors(containerColor = ChampagneGold, contentColor = Color(0xFF101518)),
+                        colors = ButtonDefaults.buttonColors(containerColor = ChampagneGold, contentColor = BgDark),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Filled.Search, null, Modifier.size(18.dp))
@@ -1051,6 +1333,16 @@ private fun DtcAndReconTab(
                             if (uiState.isReconRunning) "Сканирование..." else "Запустить разведку блоков L322",
                             fontWeight = FontWeight.Bold
                         )
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenLogs,
+                        border = BorderStroke(1.dp, CyanAccent),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.Description, null, tint = CyanAccent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Открыть отдельное окно логов", color = CyanAccent)
                     }
 
                     if (uiState.reconProgressText.isNotEmpty()) {
@@ -1100,7 +1392,7 @@ private fun DtcAndReconTab(
             title = { Text("Сбросить ошибки ЭБУ?", color = TextPrimary) },
             text = {
                 Text(
-                    "Команда Mode 04 сотрёт коды неисправностей и погасит Check Engine (если причина устранена). Выполнять при включённом зажигании и заглушенном двигателе.",
+                    "Команда Mode 04 сотрёт коды неисправностей и погасит Check Engine (если причина устранена).",
                     color = TextSecondary,
                     fontSize = 13.sp
                 )
@@ -1132,7 +1424,7 @@ private fun DtcCard(dtc: DtcItem) {
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(shape = RoundedCornerShape(6.dp), color = c.copy(alpha = 0.2f)) {
+                Surface(shape = RoundedCornerShape(6.dp), color = c.copy(alpha = 0.22f)) {
                     Text(
                         text = dtc.code,
                         color = c,
@@ -1153,9 +1445,6 @@ private fun DtcCard(dtc: DtcItem) {
     }
 }
 
-// =========================================================================
-// ДИАЛОГ ВЫБОРА BLUETOOTH-АДАПТЕРА VGATE VLINKER MC
-// =========================================================================
 @Composable
 private fun BluetoothConnectDialog(
     uiState: AppUiState,
