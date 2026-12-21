@@ -219,8 +219,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val rawIat = btClient.sendCommand("010F", 850)
                         val rawBat = btClient.sendCommand("ATRV", 700)
                         ect = ObdProtocol.parseCoolantTemp(rawEct) ?: ect
-                        iat = ObdProtocol.parseIntakeAirTemp(rawIat) ?: iat
-                        batV = ObdProtocol.parseVoltageAtRv(rawBat) ?: batV
+    private fun startLivePolling() {
+        pollingJob?.cancel()
+        pollingJob = viewModelScope.launch {
+            var cycle = 0
+            var emptyStreak = 0
+            var activeHeader = "7DF"
+
+            btClient.sendCommand("ATAR", 600)
+            btClient.sendCommand("ATSP0", 900)
+            btClient.sendCommand("ATCAF1", 600)
+            btClient.sendCommand("ATST64", 600)
+            btClient.sendCommand("ATSH7DF", 600)
+            val proto = btClient.sendCommand("ATDP", 600)
+            val p0100 = btClient.sendCommand("0100", 1000)
+            appendLog("INIT ATDP='$proto' | 0100@7DF='$p0100'")
+
+            while (isActive && btClient.isConnected) {
+                if (_uiState.value.isReconRunning || _uiState.value.isReadingDtc) {
+                    delay(300)
+                    continue
+                }
+
+                try {
+                    val prev = _uiState.value.snapshot
+
+                    val rawRpm = btClient.sendCommand("010C", 950)
+                    val parsedRpm = ObdProtocol.parseRpm(rawRpm)
+                    val rawMaf = btClient.sendCommand("0110", 950)
+                    val parsedMaf = ObdProtocol.parseMaf(rawMaf)
+
+                    if (cycle % 4 == 0 || (parsedRpm == null && parsedMaf == null)) {
+                        appendLog("@$activeHeader 010C='$rawRpm' -> $parsedRpm | 0110='$rawMaf' -> $parsedMaf")
+                    }
+
+                    if (parsedRpm == null && parsedMaf == null) {
+                        emptyStreak++
+                        if (emptyStreak == 5) {
+                            activeHeader = if (activeHeader == "7DF") "7E0" else "7DF"
+                            appendLog("Переключаю заголовок на $activeHeader + ATAR + ATCAF1")
+                            btClient.sendCommand("ATAR", 600)
+                            btClient.sendCommand("ATCAF1", 600)
+                            btClient.sendCommand("ATSH$activeHeader", 700)
+                            val check0100 = btClient.sendCommand("0100", 1000)
+                            appendLog("CHECK 0100@$activeHeader='$check0100'")
+                        } else if (emptyStreak == 12) {
+                            appendLog("Пробую ATSP6 + ATSH7E0")
+                            activeHeader = "7E0"
+                            btClient.sendCommand("ATSP6", 800)
+                            btClient.sendCommand("ATSH7E0", 700)
+                        }
+                    } else {
+                        emptyStreak = 0
+                    }
+
+                    val rpm = parsedRpm ?: if (emptyStreak >= 18) null else prev.rpm
+                    val maf = parsedMaf ?: prev.mafGramsSec
+                    val throttle = ObdProtocol.parsePercentPid(btClient.sendCommand("0111", 850), "11") ?: prev.throttlePosPct
+                    val load = ObdProtocol.parseEngineLoad(btClient.sendCommand("0104", 850)) ?: prev.engineLoadPct
+
+                    var ect = prev.coolantTempC
+                    var iat = prev.intakeAirTempC
+                    var batV = prev.batteryVoltageV
+                    var mapKpa = prev.manifoldPressureKpa
+                    var timing = prev.timingAdvanceDeg
+                    var speed = prev.speedKmh
+
+                    if (cycle % 3 == 0) {
+                        ect = ObdProtocol.parseCoolantTemp(btClient.sendCommand("0105", 850)) ?: ect
+                        iat = ObdProtocol.parseIntakeAirTemp(btClient.sendCommand("010F", 850)) ?: iat
+                        batV = ObdProtocol.parseVoltageAtRv(btClient.sendCommand("ATRV", 700)) ?: batV
                         mapKpa = ObdProtocol.parseMapKpa(btClient.sendCommand("010B", 850)) ?: mapKpa
                         timing = ObdProtocol.parseTimingAdvance(btClient.sendCommand("010E", 850)) ?: timing
                         speed = ObdProtocol.parseSpeed(btClient.sendCommand("010D", 850)) ?: speed
@@ -281,7 +349,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-
+    
     fun startDemoMode() {
         pollingJob?.cancel()
         viewModelScope.launch { btClient.disconnect() }
