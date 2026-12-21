@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.rrstamira.app.BuildConfig
 import com.rrstamira.app.alerts.AlertManager
 import com.rrstamira.app.data.DtcDictionary
 import com.rrstamira.app.engine.HealthCheckEngine
@@ -56,11 +57,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         alertManager.enabled = _uiState.value.voiceAlertsEnabled
         refreshPairedDevices()
         appendLog("Инициализация RR_Stamira")
+        appendLog(
+            "BUILD v${BuildConfig.VERSION_NAME} (code${BuildConfig.VERSION_CODE}, " +
+                "#${BuildConfig.BUILD_NUMBER} · ${BuildConfig.BUILD_SHA} ·${BuildConfig.BUILD_DATE})"
+        )
     }
 
     private fun appendLog(line: String) {
         val ts = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault()).format(Date())
-        _sessionLogs.update { old -> (old + "[$ts] $line").takeLast(400) }
+        _sessionLogs.update { old -> (old + "[$ts]$line").takeLast(400) }
     }
 
     fun clearSessionLogs() {
@@ -198,7 +203,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             btClient.sendCommand("ATSH7DF", 600)
             val proto = btClient.sendCommand("ATDP", 600)
             val p0100 = btClient.sendCommand("0100", 1000)
-            appendLog("INIT ATDP='$proto' | 0100@7DF='$p0100'")
+            appendLog("INIT ATDP='$proto' \vert{} 0100@7DF='$p0100'")
 
             while (isActive && btClient.isConnected) {
                 if (_uiState.value.isReconRunning || _uiState.value.isReadingDtc) {
@@ -215,7 +220,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val parsedMaf = ObdProtocol.parseMaf(rawMaf)
 
                     if (cycle % 4 == 0 || (parsedRpm == null && parsedMaf == null)) {
-                        appendLog("@$activeHeader 010C='$rawRpm' -> $parsedRpm | 0110='$rawMaf' -> $parsedMaf")
+                        appendLog("@$activeHeader 010C='$rawRpm' ->$parsedRpm | 0110='$rawMaf' ->$parsedMaf")
                     }
 
                     val isBusNoise = rawRpm.contains("NO DATA", true) ||
@@ -607,7 +612,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if ((lt1 != null && abs(lt1) >= 14.0) || (lt2 != null && abs(lt2) >= 14.0)) {
             pushAlert(
                 "trim_warn",
-                "Уход топливных коррекций (${lt1.fmt(1)}% / ${lt2.fmt(1)}%)",
+                "Уход топливных коррекций (${lt1.fmt(1)}\% /${lt2.fmt(1)}%)",
                 "Смесь вышла за норму — проверьте герметичность впуска и давление топлива.",
                 "Внимание! Топливные коррекции вышли за норму. Возможен подсос воздуха.",
                 AlertSeverity.WARNING
@@ -637,7 +642,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val allowed = if (speakAlreadyDone) true else alertManager.triggerIfAllowed(key, spokenText, severity)
         if (!allowed) return
-        appendLog("ALERT [$severity]: $title — $message")
+        appendLog("ALERT [$severity]: $title —$message")
         val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
         val ev = AlertEvent(timeText = time, title = title, message = message, severity = severity)
         _uiState.update { state ->
@@ -656,84 +661,4 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isReadingDtc = true) }
             val confirmed = ObdProtocol.parseDtcResponse(btClient.sendCommand("03", 1500), "43", "Подтверждённая")
             val pending = ObdProtocol.parseDtcResponse(btClient.sendCommand("07", 1500), "47", "Ожидающая")
-            val permanent = ObdProtocol.parseDtcResponse(btClient.sendCommand("0A", 1500), "4A", "Постоянная")
-            val merged = (confirmed + pending + permanent).distinctBy { it.code }
-            appendLog("Найдено DTC: ${merged.size}")
-            _uiState.update { state ->
-                val health = HealthCheckEngine.evaluateHealth(state.snapshot, merged)
-                state.copy(dtcList = merged, isReadingDtc = false, healthReport = health)
-            }
-        }
-    }
-
-    fun clearDtcCodes() {
-        if (_uiState.value.connectionState == ConnectionState.DEMO_MODE) {
-            _uiState.update { it.copy(dtcList = emptyList()) }
-            return
-        }
-        if (!btClient.isConnected) return
-        viewModelScope.launch {
-            appendLog("Сброс DTC (Mode 04)")
-            _uiState.update { it.copy(isReadingDtc = true) }
-            btClient.sendCommand("04", 2000)
-            delay(500)
-            val confirmed = ObdProtocol.parseDtcResponse(btClient.sendCommand("03", 1500), "43", "Подтверждённая")
-            _uiState.update { state ->
-                val health = HealthCheckEngine.evaluateHealth(state.snapshot, confirmed)
-                state.copy(dtcList = confirmed, isReadingDtc = false, healthReport = health)
-            }
-        }
-    }
-
-    fun runBlockRecon() {
-        if (_uiState.value.isReconRunning) return
-        if (_uiState.value.connectionState == ConnectionState.DEMO_MODE) {
-            _uiState.update {
-                it.copy(
-                    reconReportText = "Разведка блоков работает только при реальном подключении к Vgate vLinker MC в автомобиле Range Rover L322.\n\nПодключите адаптер в разъём OBD-II, заведите двигатель, подключитесь по Bluetooth и нажмите «Разведка блоков L322» — здесь появится полный дамп ответов HS-CAN и MS-CAN."
-                )
-            }
-            return
-        }
-        if (!btClient.isConnected) return
-
-        pollingJob?.cancel()
-        pollingJob = null
-
-        viewModelScope.launch {
-            appendLog("Запуск разведки блоков L322 (v3)")
-            _uiState.update {
-                it.copy(
-                    isReconRunning = true,
-                    reconProgressText = "Запуск разведки блоков...",
-                    reconReportText = ""
-                )
-            }
-            try {
-                val report = btClient.runL322Recon { progress ->
-                    _uiState.update { it.copy(reconProgressText = progress) }
-                }
-                appendLog("Разведка блоков завершена")
-                _uiState.update {
-                    it.copy(
-                        isReconRunning = false,
-                        reconProgressText = "Разведка завершена! Нажмите «Поделиться отчётом».",
-                        reconReportText = report
-                    )
-                }
-            } finally {
-                if (btClient.isConnected) {
-                    resetAdapterAfterRecon()
-                    startLivePolling()
-                }
-            }
-        }
-    }
-
-    override fun onCleared() {
-        super.onCleared()
-        pollingJob?.cancel()
-        demoJob?.cancel()
-        alertManager.shutdown()
-    }
-}
+            val permanent = ObdProtocol.parseDtcResponse(btClient.
