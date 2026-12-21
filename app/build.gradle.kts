@@ -1,8 +1,18 @@
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val runNumber = System.getenv("GITHUB_RUN_NUMBER") ?: "local"
+val shortSha = (System.getenv("GITHUB_SHA") ?: "dev").take(7)
+val buildDate = ZonedDateTime.now(ZoneOffset.UTC)
+    .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'"))
+val parsedVersionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
 
 android {
     namespace = "com.rrstamira.app"
@@ -12,8 +22,12 @@ android {
         applicationId = "com.rrstamira.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = parsedVersionCode
+        versionName = if (runNumber == "local") "1.0.0" else "1.0.$runNumber"
+
+        buildConfigField("String", "BUILD_NUMBER", "\"$runNumber\"")
+        buildConfigField("String", "BUILD_SHA", "\"$shortSha\"")
+        buildConfigField("String", "BUILD_DATE", "\"$buildDate\"")
 
         vectorDrawables {
             useSupportLibrary = true
@@ -41,6 +55,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
