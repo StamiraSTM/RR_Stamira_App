@@ -98,7 +98,7 @@ object ObdProtocol {
     }
 
     fun parseFuelRailBarPid22(raw: String): Double? {
-        val b = extractMode01Bytes(raw, "22") ?: return null
+        val b = extractMode22Bytes(raw, "1442") ?: extractMode01Bytes(raw, "22") ?: return null
         if (b.size < 2) return null
         val kpa = ((b[0] * 256) + b[1]) * 0.079
         return kpa / 100.0
@@ -198,7 +198,6 @@ object ObdProtocol {
             val noFramePrefix = stripCanFramePrefix(line)
             val tokens = noFramePrefix.split(Regex("\\s+")).filter { it.isNotEmpty() }
             val normalizedTokens = if (tokens.size >= 2 && tokens[0].matches(Regex("[0-9A-F]{3}"))) {
-                // Срезаем 3-символьный CAN-заголовок (например 7E8, 7E9, 764)
                 tokens.drop(1)
             } else {
                 tokens
