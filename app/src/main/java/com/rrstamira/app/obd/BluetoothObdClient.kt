@@ -91,7 +91,6 @@ class BluetoothObdClient(private val context: Context) {
                 sendCommandInternal("ATAR", 800L)
                 sendCommandInternal("ATSP0", 1200L)
                 sendCommandInternal("ATCAF1", 800L)
-                sendCommandInternal("ATSH7DF", 800L)
                 sendCommandInternal("ATST64", 800L)
 
                 val info = sendCommandInternal("ATI", 900L)
@@ -102,20 +101,24 @@ class BluetoothObdClient(private val context: Context) {
                 val voltsRaw = sendCommandInternal("ATRV", 800L)
                 val hasBattery = voltsRaw.contains("V", ignoreCase = true)
 
-                // Прогреваем связь с CAN (до 3 попыток)
+                // Прогрев CAN: сначала авто (7DF / 29-bit broadcast при необходимости)
                 var proto = ""
                 for (attempt in 1..3) {
-                    proto = sendCommandInternal("0100", 2600L)
+                    proto = sendCommandInternal("0100", 2800L)
                     val upper = proto.uppercase(Locale.ROOT)
                     if (upper.contains("4100") || upper.contains("41 00") || upper.contains("7E8")) {
                         break
                     }
                     if (attempt == 2) {
-                        sendCommandInternal("ATSH7E0", 700L)
+                        val dpn = sendCommandInternal("ATDPN", 700L).uppercase(Locale.ROOT)
+                        if (dpn.contains("7") || dpn.contains("A7")) {
+                            sendCommandInternal("ATSH18DB33F1", 700L)
+                        } else {
+                            sendCommandInternal("ATSH7DF", 700L)
+                        }
                     }
                     delay(450L)
                 }
-                sendCommandInternal("ATSH7DF", 700L)
 
                 val upperProto = proto.uppercase(Locale.ROOT)
                 val label = when {
@@ -202,10 +205,9 @@ class BluetoothObdClient(private val context: Context) {
     }
 
     private suspend fun restoreDefaultBusState(sb: StringBuilder?) {
+        // Без полного ATZ — сбрасываем фильтры/заголовки и возвращаем автопротокол
         sendCommandInternal("ATD", 700L)
-        delay(250L)
-        sendCommandInternal("ATZ", 1800L)
-        delay(550L)
+        delay(200L)
         sendCommandInternal("ATE0", 700L)
         sendCommandInternal("ATL0", 700L)
         sendCommandInternal("ATS0", 700L)
@@ -216,8 +218,9 @@ class BluetoothObdClient(private val context: Context) {
         sendCommandInternal("ATCAF1", 700L)
         sendCommandInternal("ATSH7DF", 700L)
         sendCommandInternal("ATST64", 700L)
+        val volts = sendCommandInternal("ATRV", 700L).replace(Regex("\\s+"), " ").trim()
         val dp = sendCommandInternal("ATDP", 700L).replace(Regex("\\s+"), " ").trim()
-        sb?.appendLine("[RESTORE] -> ATZ + ATAR + ATSP0 + ATCAF1 + ATSH7DF + ATST64 (ATDP=$dp)")
+        sb?.appendLine("[RESTORE] -> ATD + ATAR + ATSP0 + ATCAF1 + ATSH7DF + ATST64 (ATDP=$dp, ATRV=$volts)")
     }
 
     suspend fun runL322Recon(onProgress: (String) -> Unit): String = withContext(Dispatchers.IO) {
@@ -240,14 +243,27 @@ class BluetoothObdClient(private val context: Context) {
 
             try {
                 logCmd("ATST64", 600L, "ATST64")
-                logCmd("ATDP", 600L, "ATDP_INIT")
-                logCmd("ATDPN", 600L, "ATDPN_INIT")
+                val initDp = logCmd("ATDP", 600L, "ATDP_INIT")
+                val initDpn = logCmd("ATDPN", 600L, "ATDPN_INIT")
                 logCmd("0122", 1200L, "0122_AUTO")
                 logCmd("0123", 1200L, "0123_AUTO")
                 logCmd("010A", 1200L, "010A_AUTO")
                 sendCommandInternal("ATSH7E1", 600L)
                 logCmd("221E1C", 1200L, "TCM_7E1_221E1C")
-                sendCommandInternal("ATSH7DF", 600L)
+
+                if (initDpn.contains("7") || initDp.contains("29/500")) {
+                    sb.appendLine()
+                    sb.appendLine("--- Проверка 29-bit CAN (ATSP 7) ---")
+                    onProgress("Проверка 29-bit CAN...")
+                    logCmd("ATSP 7", 800L, "ATSP 7")
+                    logCmd("ATCAF1", 600L, "ATCAF1")
+                    logCmd("ATAR", 600L, "ATAR")
+                    sendCommandInternal("ATSH18DB33F1", 600L)
+                    logCmd("0100", 1500L, "0100 @ 18DB33F1")
+                    sendCommandInternal("ATSH18DA10F1", 600L)
+                    logCmd("0100", 1500L, "0100 @ 18DA10F1")
+                    logCmd("03", 1500L, "03 @ 18DA10F1")
+                }
 
                 val protocols = listOf(
                     "3" to "ISO 9141-2 (5 baud)",
@@ -272,10 +288,14 @@ class BluetoothObdClient(private val context: Context) {
                     if (code in setOf("6", "7", "8", "9")) {
                         logCmd("ATCAF1", 600L, "ATCAF1")
                         logCmd("ATAR", 600L, "ATAR")
-                        logCmd("ATSH 7E0", 600L, "ATSH 7E0")
+                        if (code == "7" || code == "9") {
+                            sendCommandInternal("ATSH18DB33F1", 600L)
+                        } else {
+                            logCmd("ATSH 7E0", 600L, "ATSH 7E0")
+                        }
                     }
 
-                    val r0100 = logCmd("0100", 1400L, "0100 @ 7E0")
+                    val r0100 = logCmd("0100", 1400L, "0100")
                     if (
                         r0100.contains("41 00") ||
                         r0100.contains("4100") ||
@@ -287,7 +307,7 @@ class BluetoothObdClient(private val context: Context) {
                         logCmd("0105", 1200L, "0105")
                         logCmd("0902", 1400L, "0902")
                     }
-                    logCmd("03", 1400L, "03 @ 7E0")
+                    logCmd("03", 1400L, "03")
 
                     if (code == "6") {
                         logCmd("ATSH 7DF", 600L, "ATSH 7DF")
