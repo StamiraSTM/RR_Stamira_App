@@ -162,68 +162,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pollingJob = viewModelScope.launch {
             var cycle = 0
             var emptyStreak = 0
-
-            appendLog("TX/RX init: ATSP0/ATCAF1/ATSH7DF/ATST32")
-            btClient.sendCommand("ATSP0", 800)
-            btClient.sendCommand("ATCAF1", 600)
-            btClient.sendCommand("ATSH7DF", 600)
-            btClient.sendCommand("ATST32", 600)
-
-            while (isActive && btClient.isConnected) {
-                if (_uiState.value.isReconRunning || _uiState.value.isReadingDtc) {
-                    delay(300)
-                    continue
-                }
-
-                try {
-                    val prev = _uiState.value.snapshot
-
-                    val rawRpm = btClient.sendCommand("010C", 900)
-                    val parsedRpm = ObdProtocol.parseRpm(rawRpm)
-                    val rawMaf = btClient.sendCommand("0110", 900)
-                    val parsedMaf = ObdProtocol.parseMaf(rawMaf)
-
-                    if (cycle % 4 == 0 || (parsedRpm == null && parsedMaf == null)) {
-                        appendLog("010C='$rawRpm' -> $parsedRpm | 0110='$rawMaf' -> $parsedMaf")
-                    }
-
-                    if (parsedRpm == null && parsedMaf == null) {
-                        emptyStreak++
-                        if (emptyStreak == 5) {
-                            appendLog("Восстановление шины: ATSP0 + ATSH7DF + ATCAF1 + ATST32")
-                            btClient.sendCommand("ATSP0", 800)
-                            btClient.sendCommand("ATCAF1", 600)
-                            btClient.sendCommand("ATSH7DF", 600)
-                            btClient.sendCommand("ATST32", 600)
-                        }
-                    } else {
-                        emptyStreak = 0
-                    }
-
-                    val rpm = parsedRpm ?: if (emptyStreak >= 15) null else prev.rpm
-                    val maf = parsedMaf ?: prev.mafGramsSec
-                    val rawThr = btClient.sendCommand("0111", 800)
-                    val throttle = ObdProtocol.parsePercentPid(rawThr, "11") ?: prev.throttlePosPct
-                    val rawLoad = btClient.sendCommand("0104", 800)
-                    val load = ObdProtocol.parseEngineLoad(rawLoad) ?: prev.engineLoadPct
-
-                    var ect = prev.coolantTempC
-                    var iat = prev.intakeAirTempC
-                    var batV = prev.batteryVoltageV
-                    var mapKpa = prev.manifoldPressureKpa
-                    var timing = prev.timingAdvanceDeg
-                    var speed = prev.speedKmh
-
-                    if (cycle % 3 == 0) {
-                        val rawEct = btClient.sendCommand("0105", 850)
-                        val rawIat = btClient.sendCommand("010F", 850)
-                        val rawBat = btClient.sendCommand("ATRV", 700)
-                        ect = ObdProtocol.parseCoolantTemp(rawEct) ?: ect
-    private fun startLivePolling() {
-        pollingJob?.cancel()
-        pollingJob = viewModelScope.launch {
-            var cycle = 0
-            var emptyStreak = 0
             var activeHeader = "7DF"
 
             btClient.sendCommand("ATAR", 600)
@@ -349,7 +287,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-    
+
     fun startDemoMode() {
         pollingJob?.cancel()
         viewModelScope.launch { btClient.disconnect() }
