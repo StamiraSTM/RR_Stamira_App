@@ -1,6 +1,9 @@
 package com.rrstamira.app
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -11,13 +14,26 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.rrstamira.app.model.ConnectionState
 import com.rrstamira.app.ui.screens.MainScreen
 import com.rrstamira.app.ui.theme.RRStamiraTheme
 import com.rrstamira.app.viewmodel.MainViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 
 class MainActivity : ComponentActivity() {
+
+    private val repoApi = "https://api.github.com/repos/StamiraSTM/RR_Stamira_App/releases/latest"
+    private val repoReleasesPage = "https://github.com/StamiraSTM/RR_Stamira_App/releases"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -25,6 +41,18 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: MainViewModel = viewModel()
             val uiState by vm.uiState.collectAsState()
+            val sessionLogs by vm.sessionLogs.collectAsState()
+
+            val prefs = remember {
+                getSharedPreferences("rr_stamira_prefs", Context.MODE_PRIVATE)
+            }
+            var autoStartOnBt by remember {
+                mutableStateOf(prefs.getBoolean("auto_start_bt", true))
+            }
+            var updateStatusText by remember {
+                mutableStateOf("Готово к проверке релиза на GitHub")
+            }
+            val scope = rememberCoroutineScope()
 
             val permissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -47,9 +75,10 @@ class MainActivity : ComponentActivity() {
                 requestBtPermissions()
             }
 
-            LaunchedEffect(uiState.savedDeviceAddress, uiState.pairedDevices) {
+            LaunchedEffect(autoStartOnBt, uiState.savedDeviceAddress, uiState.pairedDevices) {
                 val savedMac = uiState.savedDeviceAddress
                 if (
+                    autoStartOnBt &&
                     savedMac != null &&
                     uiState.connectionState == ConnectionState.DISCONNECTED
                 ) {
@@ -83,9 +112,78 @@ class MainActivity : ComponentActivity() {
                     onDismissBanner = { vm.dismissBanner() },
                     onReadDtc = { vm.readDtcCodes() },
                     onClearDtc = { vm.clearDtcCodes() },
-                    onRunRecon = { vm.runBlockRecon() }
+                    onRunRecon = { vm.runBlockRecon() },
+                    autoStartOnBt = autoStartOnBt,
+                    onToggleAutoStartBt = { enabled ->
+                        autoStartOnBt = enabled
+                        prefs.edit().putBoolean("auto_start_bt", enabled).apply()
+                    },
+                    onCheckUpdates = {
+                        updateStatusText = "Проверка GitHub Releases..."
+                        scope.launch {
+                            val result = checkLatestRelease()
+                            result.onSuccess { (tag, url) ->
+                                updateStatusText = "Найден релиз $tag — открываю..."
+                                openUrl(url)
+                            }.onFailure { err ->
+                                updateStatusText = "Ошибка: ${err.message ?: "нет связи"} (открываю страницу релизов)"
+                                openUrl(repoReleasesPage)
+                            }
+                        }
+                    },
+                    updateStatusText = updateStatusText,
+                    sessionLogs = sessionLogs,
+                    onClearSessionLogs = { vm.clearSessionLogs() }
                 )
             }
         }
+    }
+
+    private suspend fun checkLatestRelease(): Result<Pair<String, String>> =
+        withContext(Dispatchers.IO) {
+            try {
+                val conn = (URL(repoApi).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "RR_Stamira_App")
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    conn.disconnect()
+                    return@withContext Result.failure(Exception("HTTP $code"))
+                }
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+
+                val json = JSONObject(body)
+                val tag = json.optString("tag_name", "latest")
+                val htmlUrl = json.optString("html_url", repoReleasesPage)
+                val assets = json.optJSONArray("assets")
+                var apkUrl: String? = null
+
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val asset = assets.optJSONObject(i) ?: continue
+                        val name = asset.optString("name", "")
+                        if (name.endsWith(".apk", ignoreCase = true)) {
+                            apkUrl = asset.optString("browser_download_url", null)
+                            break
+                        }
+                    }
+                }
+
+                Result.success(tag to (apkUrl ?: htmlUrl))
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    private fun openUrl(url: String) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
     }
 }
