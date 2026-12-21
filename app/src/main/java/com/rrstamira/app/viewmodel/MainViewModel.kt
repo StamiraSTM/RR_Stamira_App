@@ -169,6 +169,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val maf = ObdProtocol.parseMaf(btClient.sendCommand("0110", 400)) ?: prev.mafGramsSec
                     val throttle = ObdProtocol.parsePercentPid(btClient.sendCommand("0111", 400), "11") ?: prev.throttlePosPct
                     val load = ObdProtocol.parseEngineLoad(btClient.sendCommand("0104", 400)) ?: prev.engineLoadPct
+    private fun startLivePolling() {
+        pollingJob?.cancel()
+        pollingJob = viewModelScope.launch {
+            var cycle = 0
+            var emptyStreak = 0
+
+            btClient.sendCommand("ATSP0", 600)
+            btClient.sendCommand("ATCAF1", 500)
+            btClient.sendCommand("ATSH7DF", 500)
+
+            while (isActive && btClient.isConnected) {
+                if (_uiState.value.isReconRunning || _uiState.value.isReadingDtc) {
+                    delay(300)
+                    continue
+                }
+
+                try {
+                    val prev = _uiState.value.snapshot
+
+                    val rawRpm = btClient.sendCommand("010C", 450)
+                    val parsedRpm = ObdProtocol.parseRpm(rawRpm)
+                    val rawMaf = btClient.sendCommand("0110", 450)
+                    val parsedMaf = ObdProtocol.parseMaf(rawMaf)
+
+                    if (parsedRpm == null && parsedMaf == null) {
+                        emptyStreak++
+                        if (emptyStreak == 6) {
+                            btClient.sendCommand("ATSP0", 600)
+                            btClient.sendCommand("ATCAF1", 500)
+                            btClient.sendCommand("ATSH7DF", 500)
+                        }
+                    } else {
+                        emptyStreak = 0
+                    }
+
+                    val rpm = parsedRpm ?: if (emptyStreak >= 12) null else prev.rpm
+                    val maf = parsedMaf ?: prev.mafGramsSec
+                    val throttle = ObdProtocol.parsePercentPid(btClient.sendCommand("0111", 450), "11") ?: prev.throttlePosPct
+                    val load = ObdProtocol.parseEngineLoad(btClient.sendCommand("0104", 450)) ?: prev.engineLoadPct
 
                     var ect = prev.coolantTempC
                     var iat = prev.intakeAirTempC
@@ -178,12 +217,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     var speed = prev.speedKmh
 
                     if (cycle % 3 == 0) {
-                        ect = ObdProtocol.parseCoolantTemp(btClient.sendCommand("0105", 450)) ?: ect
-                        iat = ObdProtocol.parseIntakeAirTemp(btClient.sendCommand("010F", 450)) ?: iat
-                        batV = ObdProtocol.parseVoltageAtRv(btClient.sendCommand("ATRV", 400)) ?: batV
-                        mapKpa = ObdProtocol.parseMapKpa(btClient.sendCommand("010B", 450)) ?: mapKpa
-                        timing = ObdProtocol.parseTimingAdvance(btClient.sendCommand("010E", 450)) ?: timing
-                        speed = ObdProtocol.parseSpeed(btClient.sendCommand("010D", 450)) ?: speed
+                        ect = ObdProtocol.parseCoolantTemp(btClient.sendCommand("0105", 500)) ?: ect
+                        iat = ObdProtocol.parseIntakeAirTemp(btClient.sendCommand("010F", 500)) ?: iat
+                        batV = ObdProtocol.parseVoltageAtRv(btClient.sendCommand("ATRV", 450)) ?: batV
+                        mapKpa = ObdProtocol.parseMapKpa(btClient.sendCommand("010B", 500)) ?: mapKpa
+                        timing = ObdProtocol.parseTimingAdvance(btClient.sendCommand("010E", 500)) ?: timing
+                        speed = ObdProtocol.parseSpeed(btClient.sendCommand("010D", 500)) ?: speed
                     }
 
                     var st1 = prev.stftBank1Pct
@@ -194,12 +233,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     var amb = prev.ambientTempC
 
                     if (cycle % 8 == 0) {
-                        st1 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0106", 500), "06") ?: st1
-                        lt1 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0107", 500), "07") ?: lt1
-                        st2 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0108", 500), "08") ?: st2
-                        lt2 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0109", 500), "09") ?: lt2
-                        ecuV = ObdProtocol.parseControlModuleVoltage(btClient.sendCommand("0142", 500)) ?: ecuV
-                        amb = ObdProtocol.parseAmbientTemp(btClient.sendCommand("0146", 500)) ?: amb
+                        st1 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0106", 550), "06") ?: st1
+                        lt1 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0107", 550), "07") ?: lt1
+                        st2 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0108", 550), "08") ?: st2
+                        lt2 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0109", 550), "09") ?: lt2
+                        ecuV = ObdProtocol.parseControlModuleVoltage(btClient.sendCommand("0142", 550)) ?: ecuV
+                        amb = ObdProtocol.parseAmbientTemp(btClient.sendCommand("0146", 550)) ?: amb
                     }
 
                     val snap = TelemetrySnapshot(
@@ -213,14 +252,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         engineLoadPct = load,
                         mafGramsSec = maf,
                         manifoldPressureKpa = mapKpa,
-                        fuelRailPressureBar = null,
+                        fuelRailPressureBar = prev.fuelRailPressureBar,
                         stftBank1Pct = st1,
                         ltftBank1Pct = lt1,
                         stftBank2Pct = st2,
                         ltftBank2Pct = lt2,
                         timingAdvanceDeg = timing,
                         throttlePosPct = throttle,
-                        atfTempC = null,
+                        atfTempC = prev.atfTempC,
                         batteryVoltageV = batV,
                         ecuVoltageV = ecuV,
                         o2Bank1Sensor1V = prev.o2Bank1Sensor1V,
@@ -236,7 +275,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } catch (_: Exception) {
                     delay(500)
                 }
-                delay(150)
+                delay(180)
             }
         }
     }
