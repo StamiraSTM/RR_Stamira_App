@@ -81,8 +81,8 @@ class BluetoothObdClient(private val context: Context) {
                 output = btSocket.outputStream
 
                 // Инициализация Vgate vLinker MC (STN чип)
-                sendCommandInternal("ATZ", 1800L)
-                delay(350L)
+                sendCommandInternal("ATZ", 2000L)
+                delay(400L)
                 sendCommandInternal("ATE0", 800L)
                 sendCommandInternal("ATL0", 800L)
                 sendCommandInternal("ATS0", 800L)
@@ -94,24 +94,37 @@ class BluetoothObdClient(private val context: Context) {
                 sendCommandInternal("ATSH7DF", 800L)
                 sendCommandInternal("ATST64", 800L)
 
-                // Прогреваем связь с CAN (до 2 попыток, чтобы не ловить ложный STOPPED)
-                var proto = sendCommandInternal("0100", 2500L)
-                if (!proto.uppercase(Locale.ROOT).contains("4100")) {
-                    delay(400L)
-                    proto = sendCommandInternal("0100", 2500L)
-                }
-                val info = sendCommandInternal("ATI", 800L)
+                val info = sendCommandInternal("ATI", 900L)
                     .replace(Regex("\\s+"), " ")
                     .trim()
                     .ifBlank { "vLinker MC" }
 
-                val voltsRaw = sendCommandInternal("ATRV", 700L)
+                val voltsRaw = sendCommandInternal("ATRV", 800L)
                 val hasBattery = voltsRaw.contains("V", ignoreCase = true)
 
+                // Прогреваем связь с CAN (до 3 попыток)
+                var proto = ""
+                for (attempt in 1..3) {
+                    proto = sendCommandInternal("0100", 2600L)
+                    val upper = proto.uppercase(Locale.ROOT)
+                    if (upper.contains("4100") || upper.contains("41 00") || upper.contains("7E8")) {
+                        break
+                    }
+                    if (attempt == 2) {
+                        sendCommandInternal("ATSH7E0", 700L)
+                    }
+                    delay(450L)
+                }
+                sendCommandInternal("ATSH7DF", 700L)
+
+                val upperProto = proto.uppercase(Locale.ROOT)
                 val label = when {
-                    proto.uppercase(Locale.ROOT).contains("4100") -> "Подключено ($info) — CAN активна"
-                    hasBattery -> "Подключено ($info) — шина прогревается"
-                    else -> "Подключено ($info) — проверьте зажигание"
+                    upperProto.contains("4100") || upperProto.contains("41 00") || upperProto.contains("7E8") ->
+                        "Подключено ($info) — CAN активна"
+                    hasBattery ->
+                        "Подключено ($info) — шина прогревается"
+                    else ->
+                        "Подключено ($info) — проверьте зажигание"
                 }
                 Result.success(label)
             } catch (e: Exception) {
@@ -179,7 +192,10 @@ class BluetoothObdClient(private val context: Context) {
                     Thread.sleep(15L)
                 }
             }
-            sb.toString().replace(">", "").trim()
+            sb.toString()
+                .replace(">", "")
+                .replace("SEARCHING...", "")
+                .trim()
         } catch (_: Exception) {
             ""
         }
@@ -187,16 +203,16 @@ class BluetoothObdClient(private val context: Context) {
 
     private suspend fun restoreDefaultBusState(sb: StringBuilder?) {
         sendCommandInternal("ATD", 700L)
-        delay(200L)
+        delay(250L)
         sendCommandInternal("ATZ", 1800L)
-        delay(500L)
+        delay(550L)
         sendCommandInternal("ATE0", 700L)
         sendCommandInternal("ATL0", 700L)
         sendCommandInternal("ATS0", 700L)
         sendCommandInternal("ATH0", 700L)
         sendCommandInternal("ATAT1", 700L)
         sendCommandInternal("ATAR", 700L)
-        sendCommandInternal("ATSP0", 1100L)
+        sendCommandInternal("ATSP0", 1200L)
         sendCommandInternal("ATCAF1", 700L)
         sendCommandInternal("ATSH7DF", 700L)
         sendCommandInternal("ATST64", 700L)
