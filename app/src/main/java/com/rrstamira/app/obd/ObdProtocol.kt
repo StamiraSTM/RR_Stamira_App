@@ -135,13 +135,7 @@ object ObdProtocol {
     fun parseAtfTempDid(raw: String, didHex: String): Double? {
         val b = extractMode22Bytes(raw, didHex) ?: return null
         if (b.isEmpty()) return null
-        val temp = when {
-            didHex.equals("1E1C", ignoreCase = true) && b.size >= 2 -> {
-                val raw16 = (b[0] * 256) + b[1]
-                if (raw16 in 50..200) raw16 - 40.0 else (b[0] - 40.0)
-            }
-            else -> b[0] - 40.0
-        }
+        val temp = b[0] - 40.0
         return if (temp in -35.0..165.0) temp else null
     }
 
@@ -189,7 +183,16 @@ object ObdProtocol {
                     !line.contains("NO DATA") &&
                     !line.contains("STOPPED") &&
                     !line.contains("BUS INIT") &&
+                    !line.contains("BUS BUSY") &&
+                    !line.contains("CAN ERROR") &&
+                    !line.contains("DATA ERROR") &&
+                    !line.contains("FB ERROR") &&
+                    !line.contains("BUFFER FULL") &&
+                    !line.contains("LV RESET") &&
+                    !line.contains("ACT ALERT") &&
+                    !line.contains("LP ALERT") &&
                     !line.contains("UNABLE TO CONNECT") &&
+                    !line.contains("ERR") &&
                     !line.contains("?")
             }
         if (validLines.isEmpty()) return ""
