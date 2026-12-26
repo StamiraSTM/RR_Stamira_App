@@ -620,18 +620,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        s.fuelRailPressureBar?.let { frp ->
-            if (isRunning && frp < 2.6) {
+                      s.fuelRailPressureBar?.let { frp ->
+            if (isRunning && frp < 1.8) {
                 pushAlert(
                     "frp_low",
                     "Низкое давление топлива (${frp.fmt(2)} бар)",
-                    "Проверьте бензонасос и датчик давления в рампе.",
+                    "Проверьте бензонасос и датчик давления в рампе (PID 010A).",
                     "Внимание! Низкое давление топлива в рампе.",
                     AlertSeverity.CRITICAL
                 )
             }
         }
-    }
+  
 
     private fun pushAlert(
         key: String,
