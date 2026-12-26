@@ -161,8 +161,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         connectedDeviceName = name
                     )
                 }
-                readDtcCodes()
-                delay(400)
+                // Сразу запускаем живой опрос по уже установленному рабочему протоколу
+                delay(300)
                 startLivePolling()
             }.onFailure { err ->
                 val errMsg = err.message ?: "нет ответа от адаптера"
@@ -194,21 +194,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun resetAdapterAfterRecon() {
-        appendLog("Сброс адаптера после разведки (ATD + ATAR + ATSP0)")
-        btClient.sendCommand("ATD", 600)
-        delay(250)
-        btClient.sendCommand("ATZ", 900)
-        delay(700)
-        btClient.sendCommand("ATE0", 500)
-        btClient.sendCommand("ATL0", 500)
-        btClient.sendCommand("ATS0", 500)
-        btClient.sendCommand("ATAR", 600)
-        btClient.sendCommand("ATSP0", 900)
-        btClient.sendCommand("ATCAF1", 600)
-        btClient.sendCommand("ATSH7DF", 600)
-        btClient.sendCommand("ATST64", 600)
-        val proto = btClient.sendCommand("ATDP", 600)
-        appendLog("После сброса ATDP='$proto'")
+        // Без жёсткого ATD/ATZ и без принудительного ATSP0 — BluetoothObdClient.runL322Recon()
+        // уже сам выполнил мягкое восстановление (restoreDefaultBusState).
+        val proto = btClient.sendCommand("ATDP", 700)
+        appendLog("После разведки ATDP='$proto'")
     }
 
     private fun startLivePolling() {
@@ -218,14 +207,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var emptyStreak = 0
             var activeHeader = "7DF"
 
-            btClient.sendCommand("ATAR", 600)
-            btClient.sendCommand("ATSP0", 900)
-            btClient.sendCommand("ATCAF1", 600)
-            btClient.sendCommand("ATST64", 600)
-            btClient.sendCommand("ATSH7DF", 600)
-            val proto = btClient.sendCommand("ATDP", 600)
-            val p0100 = btClient.sendCommand("0100", 1000)
-            appendLog("INIT ATDP='$proto' | 0100@7DF='$p0100'")
+            // НЕ сбрасываем протокол в ATSP0! Проверяем текущий активный протокол,
+            // который уже успешно настроил BluetoothObdClient.connect()
+            val proto = btClient.sendCommand("ATDP", 700)
+            val p0100 = btClient.sendCommand("0100", 1300)
+            appendLog("INIT ATDP='$proto' | 0100='$p0100'")
 
             while (isActive && btClient.isConnected) {
                 if (_uiState.value.isReconRunning || _uiState.value.isReadingDtc) {
@@ -236,9 +222,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 try {
                     val prev = _uiState.value.snapshot
 
-                    val rawRpm = btClient.sendCommand("010C", 950)
+                    val rawRpm = btClient.sendCommand("010C", 1200)
                     val parsedRpm = ObdProtocol.parseRpm(rawRpm)
-                    val rawMaf = btClient.sendCommand("0110", 950)
+                    val rawMaf = btClient.sendCommand("0110", 1200)
                     val parsedMaf = ObdProtocol.parseMaf(rawMaf)
 
                     if (cycle % 4 == 0 || (parsedRpm == null && parsedMaf == null)) {
@@ -251,21 +237,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                     if (parsedRpm == null && parsedMaf == null) {
                         emptyStreak++
-                        if (emptyStreak == 5) {
+                        if (emptyStreak == 6) {
                             activeHeader = if (activeHeader == "7DF") "7E0" else "7DF"
-                            appendLog("Переключаю заголовок на $activeHeader + ATAR + ATCAF1")
-                            btClient.sendCommand("ATAR", 600)
-                            btClient.sendCommand("ATCAF1", 600)
+                            appendLog("Переключаю заголовок на $activeHeader (без сброса протокола)")
                             btClient.sendCommand("ATSH$activeHeader", 700)
-                            val check0100 = btClient.sendCommand("0100", 1000)
+                            val check0100 = btClient.sendCommand("0100", 1300)
                             appendLog("CHECK 0100@$activeHeader='$check0100'")
-                        } else if (emptyStreak == 12) {
-                            appendLog("Восстановление автопротокола ATSP0 + ATSH7DF")
+                        } else if (emptyStreak >= 14) {
+                            emptyStreak = 0
                             activeHeader = "7DF"
-                            btClient.sendCommand("ATAR", 600)
-                            btClient.sendCommand("ATSP0", 900)
-                            btClient.sendCommand("ATCAF1", 600)
+                            appendLog("Повторная проверка 7DF + 0100")
                             btClient.sendCommand("ATSH7DF", 700)
+                            btClient.sendCommand("0100", 1300)
                         }
                     } else {
                         emptyStreak = 0
@@ -273,8 +256,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                     val rpm = parsedRpm ?: prev.rpm
                     val maf = parsedMaf ?: prev.mafGramsSec
-                    val throttle = ObdProtocol.parsePercentPid(btClient.sendCommand("0111", 850), "11") ?: prev.throttlePosPct
-                    val load = ObdProtocol.parseEngineLoad(btClient.sendCommand("0104", 850)) ?: prev.engineLoadPct
+                    val throttle = ObdProtocol.parsePercentPid(btClient.sendCommand("0111", 1000), "11") ?: prev.throttlePosPct
+                    val load = ObdProtocol.parseEngineLoad(btClient.sendCommand("0104", 1000)) ?: prev.engineLoadPct
 
                     var ect = prev.coolantTempC
                     var iat = prev.intakeAirTempC
@@ -285,20 +268,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     var frpBar = prev.fuelRailPressureBar
 
                     if (cycle % 3 == 0) {
-                        ect = ObdProtocol.parseCoolantTemp(btClient.sendCommand("0105", 850)) ?: ect
-                        iat = ObdProtocol.parseIntakeAirTemp(btClient.sendCommand("010F", 850)) ?: iat
-                        val rv = ObdProtocol.parseVoltageAtRv(btClient.sendCommand("ATRV", 700))
-                        if (rv != null && rv >= 11.2) {
+                        ect = ObdProtocol.parseCoolantTemp(btClient.sendCommand("0105", 1000)) ?: ect
+                        iat = ObdProtocol.parseIntakeAirTemp(btClient.sendCommand("010F", 1000)) ?: iat
+                        val rv = ObdProtocol.parseVoltageAtRv(btClient.sendCommand("ATRV", 800))
+                        if (rv != null && rv >= 11.0) {
                             batV = rv
                         }
-                        mapKpa = ObdProtocol.parseMapKpa(btClient.sendCommand("010B", 850)) ?: mapKpa
-                        timing = ObdProtocol.parseTimingAdvance(btClient.sendCommand("010E", 850)) ?: timing
-                        speed = ObdProtocol.parseSpeed(btClient.sendCommand("010D", 850)) ?: speed
-                        val rawFrp = btClient.sendCommand("010A", 850)
-                        if (rawFrp.startsWith("410A", true) && rawFrp.length >= 6) {
-                            val kpa = rawFrp.substring(4, 6).toIntOrNull(16)?.times(3)
-                            if (kpa != null) frpBar = kpa / 100.0
-                        }
+                        mapKpa = ObdProtocol.parseMapKpa(btClient.sendCommand("010B", 1000)) ?: mapKpa
+                        timing = ObdProtocol.parseTimingAdvance(btClient.sendCommand("010E", 1000)) ?: timing
+                        speed = ObdProtocol.parseSpeed(btClient.sendCommand("010D", 1000)) ?: speed
+                        val rawFrp = btClient.sendCommand("010A", 1000)
+                        frpBar = ObdProtocol.parseFuelPressureBarPid0A(rawFrp) ?: frpBar
                     }
 
                     var st1 = prev.stftBank1Pct
@@ -309,15 +289,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     var amb = prev.ambientTempC
 
                     if (cycle % 8 == 0) {
-                        st1 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0106", 900), "06") ?: st1
-                        lt1 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0107", 900), "07") ?: lt1
-                        st2 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0108", 900), "08") ?: st2
-                        lt2 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0109", 900), "09") ?: lt2
-                        ecuV = ObdProtocol.parseControlModuleVoltage(btClient.sendCommand("0142", 900)) ?: ecuV
-                        amb = ObdProtocol.parseAmbientTemp(btClient.sendCommand("0146", 900)) ?: amb
+                        st1 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0106", 1000), "06") ?: st1
+                        lt1 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0107", 1000), "07") ?: lt1
+                        st2 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0108", 1000), "08") ?: st2
+                        lt2 = ObdProtocol.parseFuelTrim(btClient.sendCommand("0109", 1000), "09") ?: lt2
+                        ecuV = ObdProtocol.parseControlModuleVoltage(btClient.sendCommand("0142", 1000)) ?: ecuV
+                        amb = ObdProtocol.parseAmbientTemp(btClient.sendCommand("0146", 1000)) ?: amb
                     }
 
-                    if (!isBusNoise || parsedRpm != null || parsedMaf != null) {
+                    if (!isBusNoise || parsedRpm != null || parsedMaf != null || batV != null) {
                         val snap = TelemetrySnapshot(
                             timestampMs = System.currentTimeMillis(),
                             coolantTempC = ect,
