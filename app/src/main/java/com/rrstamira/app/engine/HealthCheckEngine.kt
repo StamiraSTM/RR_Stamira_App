@@ -109,7 +109,6 @@ object HealthCheckEngine {
         val pD = s.pedalChannelDPct
         val pE = s.pedalChannelEPct
         val pedalRatioOk = if (pD != null && pE != null) {
-            // На большинстве JLR дорожка E ≈ 0.5 * D или совпадает с D; контролируем выход за предел
             val diffDirect = abs(pD - pE)
             val diffHalf = abs(pD - (pE * 2.0))
             minOf(diffDirect, diffHalf)
@@ -243,14 +242,28 @@ object HealthCheckEngine {
             }
         )
 
-        // 6. Давление топлива в рампе
+        // 6. Давление топлива в рампе (PID 010A с компенсацией разрежения MAP)
         val frp = s.fuelRailPressureBar
+        val mapKpa = s.mapKpa
+        val hasMap = frp != null && mapKpa != null && mapKpa in 10.0..250.0
+        val effectiveFrp = if (hasMap) {
+            frp!! + (1.013 - mapKpa!! / 100.0)
+        } else {
+            frp
+        }
+        val frpValueLabel = when {
+            frp == null -> "—"
+            hasMap -> "${frp.fmt(2)} бар (перепад ~${effectiveFrp!!.fmt(2)})"
+            else -> "${frp.fmt(2)} бар"
+        }
         items.add(
             when {
                 frp == null -> HealthCheckItem("frp", "Давление в топливной рампе", HealthStatus.PENDING, "—", "Нет данных по давлению топлива.")
-                isRunning && (frp < 2.6 || frp > 5.5) -> HealthCheckItem("frp", "Давление в топливной рампе", HealthStatus.FAIL, "${frp.fmt(2)} бар", "Критическое отклонение давления топлива! Проверьте насос и датчик FRP.")
-                isRunning && (frp < 3.1 || frp > 4.9) -> HealthCheckItem("frp", "Давление в топливной рампе", HealthStatus.WARN, "${frp.fmt(2)} бар", "Давление на границе нормы (ориентир 3.5–4.5 бар).")
-                else -> HealthCheckItem("frp", "Давление в топливной рампе", HealthStatus.PASS, "${frp.fmt(2)} бар", "Давление топлива стабильно.")
+                hasMap && isRunning && (effectiveFrp!! < 2.2 || effectiveFrp > 5.5) -> HealthCheckItem("frp", "Давление в топливной рампе", HealthStatus.FAIL, frpValueLabel, "Критическое отклонение перепада давления топлива! Проверьте насос и датчик FRP.")
+                hasMap && isRunning && (effectiveFrp!! < 2.6 || effectiveFrp > 4.8) -> HealthCheckItem("frp", "Давление в топливной рампе", HealthStatus.WARN, frpValueLabel, "Перепад давления на границе нормы (ориентир 2.8–4.5 бар).")
+                !hasMap && isRunning && (frp < 1.8 || frp > 5.5) -> HealthCheckItem("frp", "Давление в топливной рампе", HealthStatus.FAIL, frpValueLabel, "Критическое отклонение давления топлива (PID 010A)!")
+                !hasMap && isRunning && (frp < 2.1 || frp > 4.8) -> HealthCheckItem("frp", "Давление в топливной рампе", HealthStatus.WARN, frpValueLabel, "Давление 010A на границе нормы (ХХ обычно 2.2–2.6 бар).")
+                else -> HealthCheckItem("frp", "Давление в топливной рампе", HealthStatus.PASS, frpValueLabel, "Давление топлива стабильно (норма 010A с учётом разрежения во впуске).")
             }
         )
 
